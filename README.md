@@ -57,6 +57,8 @@
 
 - [`docs/domain_analysis.md`](docs/domain_analysis.md): аналіз предметної області та дані для БД
 - [`docs/requirements.md`](docs/requirements.md): функціональні вимоги, User Stories, бізнес-правила, помилкові дії користувача
+- [`docs/scenarios.md`](docs/scenarios.md): варіанти використання та детальні текстові сценарії
+- [`docs/use-case.png`](docs/use-case.png): UML Use Case Diagram
 
 ## Структура проєкту
 
@@ -66,7 +68,10 @@ practice_variant_06/
 ├── README.md      # опис проєкту
 └── docs/          # документація
     ├── domain_analysis.md
-    └── requirements.md
+    ├── requirements.md
+    ├── scenarios.md
+    ├── use-case.png
+    └── use-case.svg
 ```
 
 ## Запуск
