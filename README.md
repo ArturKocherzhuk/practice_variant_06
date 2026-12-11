@@ -53,6 +53,11 @@
 
 Детальний опис даних для зберігання в БД: [`docs/domain_analysis.md`](docs/domain_analysis.md).
 
+## Документація
+
+- [`docs/domain_analysis.md`](docs/domain_analysis.md): аналіз предметної області та дані для БД
+- [`docs/requirements.md`](docs/requirements.md): функціональні вимоги, User Stories, бізнес-правила, помилкові дії користувача
+
 ## Структура проєкту
 
 ```
@@ -60,7 +65,8 @@ practice_variant_06/
 ├── main.py        # точка входу в програму
 ├── README.md      # опис проєкту
 └── docs/          # документація
-    └── domain_analysis.md
+    ├── domain_analysis.md
+    └── requirements.md
 ```
 
 ## Запуск
