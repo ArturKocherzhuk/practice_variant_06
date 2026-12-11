@@ -1,0 +1,136 @@
+digraph ClassDiagram {
+    graph [rankdir=TB, fontname="DejaVu Sans", fontsize=20, nodesep=1.5, ranksep=1.0, forcelabels=true,
+           label="UML Class Diagram: Система управління камерою схову", labelloc=t, pad=0.4, bgcolor="white"];
+    node  [shape=plain, fontname="DejaVu Sans", fontsize=12];
+    edge  [fontname="DejaVu Sans", fontsize=11, color="#333333"];
+
+    // ---------- Переліки ----------
+    CellSize [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
+<TR><TD><I>«enumeration»</I><BR/><B>CellSize</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">S<BR/>M<BR/>L</TD></TR>
+</TABLE>>];
+
+    CellStatus [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
+<TR><TD><I>«enumeration»</I><BR/><B>CellStatus</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">FREE = "Вільна"<BR/>OCCUPIED = "Зайнята"<BR/>BROKEN = "Несправна"</TD></TR>
+</TABLE>>];
+
+    StorageStatus [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
+<TR><TD><I>«enumeration»</I><BR/><B>StorageStatus</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">ACTIVE = "Активне"<BR/>COMPLETED = "Завершене"</TD></TR>
+</TABLE>>];
+
+    // ---------- Класи предметної області ----------
+    Client [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><B>Client</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- full_name: str<BR/>- phone: str<BR/>- document: str<BR/>- registered_at: date</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ update(full_name, phone, document): None<BR/>+ validate(): None<BR/>+ is_valid_phone(phone: str): bool  «static»<BR/>+ __str__(): str</TD></TR>
+</TABLE>>];
+
+    Cell [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><B>Cell</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- number: str<BR/>- size: CellSize<BR/>- status: CellStatus<BR/>- location: str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ is_free(): bool<BR/>+ occupy(): None<BR/>+ release(): None<BR/>+ mark_broken(): None<BR/>+ mark_repaired(): None<BR/>+ can_be_changed(): bool<BR/>+ __str__(): str</TD></TR>
+</TABLE>>];
+
+    Tariff [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><B>Tariff</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- cell_size: CellSize<BR/>- price_per_day: float<BR/>- overdue_rate: float</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ validate(): None<BR/>+ calculate(planned_days: int, actual_days: int): float<BR/>+ __str__(): str</TD></TR>
+</TABLE>>];
+
+    Storage [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><B>Storage</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_overdue(now: datetime): bool<BR/>+ check_code(code: str): bool<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ generate_code(): str  «static»</TD></TR>
+</TABLE>>];
+
+    // ---------- Сервіси та доступ до даних ----------
+    Database [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>Database</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- path: str<BR/>- connection: sqlite3.Connection</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ connect(): None<BR/>+ init_schema(): None<BR/>+ execute(sql, params): int<BR/>+ fetch_one(sql, params): Row | None<BR/>+ fetch_all(sql, params): list[Row]<BR/>+ close(): None</TD></TR>
+</TABLE>>];
+
+    ClientService [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>ClientService</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(full_name, phone, document): Client<BR/>+ get(client_id): Client<BR/>+ list_all(): list[Client]<BR/>+ find(text): list[Client]<BR/>+ update(client): None<BR/>+ delete(client_id): None</TD></TR>
+</TABLE>>];
+
+    CellService [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>CellService</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(number, size, location): Cell<BR/>+ get_by_number(number): Cell<BR/>+ list_all(): list[Cell]<BR/>+ list_free(size=None): list[Cell]<BR/>+ update(cell): None<BR/>+ change_status(number, status): None<BR/>+ delete(number): None</TD></TR>
+</TABLE>>];
+
+    TariffService [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>TariffService</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ get(size): Tariff<BR/>+ list_all(): list[Tariff]<BR/>+ set_tariff(size, price, overdue_rate): Tariff</TD></TR>
+</TABLE>>];
+
+    StorageService [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>StorageService</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database<BR/>- cells: CellService<BR/>- tariffs: TariffService</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ issue(storage_id, code): Storage<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
+</TABLE>>];
+
+    ReportService [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>ReportService</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ occupancy(): dict[CellSize, dict]<BR/>+ revenue(date_from, date_to): float<BR/>+ overdue(now): list[Storage]</TD></TR>
+</TABLE>>];
+
+    // ---------- Розташування (рядки та порядок) ----------
+    { rank=same; StorageStatus; CellStatus; CellSize; }
+    { rank=same; Client; Storage; Cell; Tariff; }
+    { rank=same; ClientService; StorageService; ReportService; CellService; TariffService; }
+    { rank=same; Database; }
+    StorageStatus -> CellStatus -> CellSize [style=invis];
+    Client -> Storage -> Cell -> Tariff [style=invis];
+    ClientService -> StorageService -> ReportService -> CellService -> TariffService [style=invis];
+    StorageStatus -> Storage [style=invis];
+    CellStatus -> Cell [style=invis];
+    Storage -> StorageService [style=invis];
+    Cell -> CellService [style=invis];
+    ReportService -> Database [style=invis];
+
+    // ---------- Асоціації між класами предметної області ----------
+    Storage -> Client [dir=none, constraint=false, xlabel="належить", taillabel="0..*", headlabel="1", labeldistance=1.6, labelangle=35];
+    Storage -> Cell   [dir=none, constraint=false, xlabel="зберігається в", taillabel="0..*", headlabel="1", labeldistance=1.6, labelangle=35];
+    Cell -> Tariff    [dir=none, constraint=false, xlabel="тариф за розміром", taillabel="0..*", headlabel="1", labeldistance=1.6, labelangle=35];
+
+    // ---------- Використання переліків ----------
+    Storage -> StorageStatus [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
+    Cell    -> CellStatus    [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
+    Cell    -> CellSize      [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
+    Tariff  -> CellSize      [style=dashed, arrowhead=vee, constraint=false];
+
+    // ---------- Залежності сервісів ----------
+    ClientService  -> Client  [style=dashed, arrowhead=vee, constraint=false];
+    StorageService -> Storage [style=dashed, arrowhead=vee, constraint=false, xlabel="«create»"];
+    CellService    -> Cell    [style=dashed, arrowhead=vee, constraint=false];
+    TariffService  -> Tariff  [style=dashed, arrowhead=vee, constraint=false];
+    StorageService -> CellService   [arrowhead=vee, constraint=false, xlabel="використовує"];
+    StorageService -> TariffService [arrowhead=vee, constraint=false];
+
+    ClientService  -> Database [arrowhead=vee];
+    StorageService -> Database [arrowhead=vee];
+    ReportService  -> Database [arrowhead=vee];
+    CellService    -> Database [arrowhead=vee];
+    TariffService  -> Database [arrowhead=vee];
+}

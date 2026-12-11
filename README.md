@@ -59,6 +59,9 @@
 - [`docs/requirements.md`](docs/requirements.md): функціональні вимоги, User Stories, бізнес-правила, помилкові дії користувача
 - [`docs/scenarios.md`](docs/scenarios.md): варіанти використання та детальні текстові сценарії
 - [`docs/use-case.png`](docs/use-case.png): UML Use Case Diagram
+- [`docs/data-model.md`](docs/data-model.md): класи, зв'язки, зберігання даних і проєкт бази даних SQLite
+- [`docs/class-diagram.png`](docs/class-diagram.png): UML Class Diagram
+- [`docs/er-diagram.png`](docs/er-diagram.png): ER-діаграма
 
 ## Структура проєкту
 
@@ -67,7 +70,10 @@ practice_variant_06/
 ├── main.py        # точка входу в програму
 ├── README.md      # опис проєкту
 └── docs/          # документація
+    ├── class-diagram.png
+    ├── data-model.md
     ├── domain_analysis.md
+    ├── er-diagram.png
     ├── requirements.md
     ├── scenarios.md
     ├── use-case.png

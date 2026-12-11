@@ -1,0 +1,268 @@
+# Модель даних і UML Class Diagram
+
+**Варіант 6: Система управління камерою схову**
+**Рівень складності:** 10–12 балів
+
+![UML Class Diagram](class-diagram.png)
+
+## 1. Класи предметної області
+
+Програма має 4 класи предметної області (модуль `models.py`) і 3 переліки (`Enum`) для розмірів і статусів.
+
+### 1.1. `Client`: клієнт камери схову
+
+| Атрибут | Тип | Опис |
+|---|---|---|
+| `id` | `int` | Унікальний ідентифікатор (з БД) |
+| `full_name` | `str` | ПІБ клієнта, не порожнє |
+| `phone` | `str` | Телефон у форматі `+380XXXXXXXXX`, унікальний |
+| `document` | `str` | Документ, що посвідчує особу |
+| `registered_at` | `date` | Дата реєстрації |
+
+| Метод | Призначення |
+|---|---|
+| `update(full_name, phone, document)` | Змінює дані клієнта з перевіркою |
+| `validate()` | Перевіряє ПІБ і телефон, у разі помилки кидає `ValueError` |
+| `is_valid_phone(phone)` «static» | Перевіряє формат телефону |
+| `__str__()` | Короткий текстовий вигляд для консолі |
+
+### 1.2. `Cell`: комірка
+
+| Атрибут | Тип | Опис |
+|---|---|---|
+| `id` | `int` | Унікальний ідентифікатор |
+| `number` | `str` | Номер комірки, наприклад `A-01`, унікальний |
+| `size` | `CellSize` | Розмір: `S`, `M`, `L` |
+| `status` | `CellStatus` | Вільна / Зайнята / Несправна |
+| `location` | `str` | Ряд або секція |
+
+| Метод | Призначення |
+|---|---|
+| `is_free()` | Повертає `True`, якщо в комірку можна розмістити речі |
+| `occupy()` | Вільна → Зайнята, інакше помилка (BR-01, BR-03) |
+| `release()` | Зайнята → Вільна (BR-03) |
+| `mark_broken()` | Вільна → Несправна; для зайнятої заборонено (BR-07) |
+| `mark_repaired()` | Несправна → Вільна |
+| `can_be_changed()` | Чи можна редагувати або видалити комірку (не зайнята) |
+
+### 1.3. `Tariff`: тариф для розміру комірки
+
+| Атрибут | Тип | Опис |
+|---|---|---|
+| `id` | `int` | Унікальний ідентифікатор |
+| `cell_size` | `CellSize` | Розмір, до якого застосовується тариф, унікальний |
+| `price_per_day` | `float` | Вартість за добу, грн, > 0 |
+| `overdue_rate` | `float` | Коефіцієнт для діб понад оплачений термін, ≥ 1 |
+
+| Метод | Призначення |
+|---|---|
+| `validate()` | Перевіряє ціну й коефіцієнт (BR-10) |
+| `calculate(planned_days, actual_days)` | Рахує вартість за формулою BR-05 |
+
+### 1.4. `Storage`: розміщення (квитанція)
+
+| Атрибут | Тип | Опис |
+|---|---|---|
+| `id` | `int` | Номер квитанції |
+| `client_id` | `int` | Посилання на `Client` |
+| `cell_id` | `int` | Посилання на `Cell` |
+| `access_code` | `str` | 6-значний код доступу для отримання речей |
+| `description` | `str` | Опис речей |
+| `placed_at` | `datetime` | Дата й час розміщення |
+| `planned_days` | `int` | Оплачений термін, 1–30 діб |
+| `price_per_day` | `float` | Ціна за добу на момент оформлення |
+| `overdue_rate` | `float` | Коефіцієнт прострочення на момент оформлення |
+| `returned_at` | `datetime \| None` | Дата видачі, `None`, поки речі в комірці |
+| `total_price` | `float \| None` | Фактична вартість, рахується під час видачі |
+| `status` | `StorageStatus` | Активне / Завершене |
+
+| Метод | Призначення |
+|---|---|
+| `actual_days(now)` | Фактична кількість діб: неповна доба = повна, мінімум 1 |
+| `overdue_days(now)` | Кількість діб понад `planned_days` |
+| `is_overdue(now)` | Чи прострочене активне розміщення (BR-11) |
+| `check_code(code)` | Перевіряє код доступу (BR-04) |
+| `complete(returned_at, total)` | Завершує розміщення; повторне завершення заборонене |
+| `generate_code()` «static» | Генерує випадковий код доступу |
+
+Ціна й коефіцієнт копіюються з тарифу в розміщення в момент оформлення. Тоді зміна тарифу адміністратором не змінює вартість уже прийнятих речей (US-04).
+
+### 1.5. Переліки
+
+| Перелік | Значення | Де використовується |
+|---|---|---|
+| `CellSize` | `S`, `M`, `L` | `Cell.size`, `Tariff.cell_size` |
+| `CellStatus` | `FREE` «Вільна», `OCCUPIED` «Зайнята», `BROKEN` «Несправна» | `Cell.status` |
+| `StorageStatus` | `ACTIVE` «Активне», `COMPLETED` «Завершене» | `Storage.status` |
+
+Переліки замість рядків не дають записати в об'єкт неіснуючий розмір чи статус.
+
+## 2. Сервіси та доступ до даних
+
+| Клас | Модуль | Відповідальність |
+|---|---|---|
+| `Database` | `database.py` | Підключення до SQLite, створення таблиць, виконання параметризованих запитів |
+| `ClientService` | `services.py` | CRUD клієнтів, пошук за телефоном і ПІБ, заборона видалення клієнта з активними розміщеннями (BR-08) |
+| `CellService` | `services.py` | CRUD комірок, список вільних комірок з фільтром за розміром, зміна стану |
+| `TariffService` | `services.py` | Отримання й зміна тарифів |
+| `StorageService` | `services.py` | Розміщення речей, видача, розрахунок вартості, список і фільтрація розміщень, прострочені |
+| `ReportService` | `services.py` | Заповненість, виручка за період, прострочені розміщення |
+
+Класи предметної області не знають про базу даних. Сервіси читають рядки з БД через `Database`, перетворюють їх на об'єкти, викликають методи об'єктів (наприклад, `cell.occupy()`) і зберігають результат. Консольне меню (`main.py`) працює лише із сервісами.
+
+## 3. Зв'язки між класами
+
+| Зв'язок | Тип | Кратність | Пояснення |
+|---|---|---|---|
+| `Storage` → `Client` | Асоціація | 0..* : 1 | Клієнт може мати багато розміщень, кожне розміщення належить одному клієнту |
+| `Storage` → `Cell` | Асоціація | 0..* : 1 | Комірка за весь час має багато розміщень, але одночасно лише одне активне (BR-02) |
+| `Cell` → `Tariff` | Асоціація за розміром | 0..* : 1 | Усі комірки одного розміру мають один тариф |
+| `Cell`, `Tariff`, `Storage` → переліки | Залежність «use» | — | Атрибути розміру та статусу мають тип переліку |
+| `StorageService` → `Storage` | Залежність «create» | — | Сервіс створює нові розміщення |
+| `StorageService` → `CellService`, `TariffService` | Асоціація | 1 : 1 | Для розміщення потрібно знайти вільну комірку і тариф |
+| Усі сервіси → `Database` | Асоціація | 1 : 1 | Сервіси отримують спільний об'єкт `Database` через конструктор |
+
+## 4. Де і як зберігаються об'єкти
+
+- Усі дані зберігаються в базі даних SQLite у файлі `luggage_storage.db` у папці проєкту. Тому вони залишаються після закриття й повторного запуску програми (FR-13).
+- Робота з БД виконується через стандартний модуль `sqlite3` у класі `Database`.
+- Під час першого запуску `Database.init_schema()` створює таблиці (`CREATE TABLE IF NOT EXISTS`) і додає стандартні тарифи для `S`, `M`, `L`.
+- Ідентифікатори (`id`) генерує SQLite (`INTEGER PRIMARY KEY AUTOINCREMENT`), тому вони унікальні й не повторюються після видалення.
+- Усі значення передаються в SQL лише через параметри (`?`), без склеювання рядків із введенням користувача.
+- Увімкнено `PRAGMA foreign_keys = ON`, щоб SQLite сам контролював зовнішні ключі.
+- Дати зберігаються як текст у форматі ISO 8601 (`2026-12-11 14:30:00`), щоб їх можна було сортувати й порівнювати в SQL-запитах.
+- Для автоматичних тестів використовуватиметься окрема тимчасова БД (`:memory:`), щоб не змінювати робочі дані.
+- Файл `*.db` додано в `.gitignore`: у репозиторії зберігається код, що створює базу, а не самі дані.
+
+## 5. Проєкт бази даних (ER-діаграма)
+
+![ER-діаграма](er-diagram.png)
+
+### 5.1. Таблиці
+
+**`tariffs`**: тарифи
+
+| Поле | Тип | Обмеження |
+|---|---|---|
+| `id` | INTEGER | **PK**, AUTOINCREMENT |
+| `cell_size` | TEXT | NOT NULL, UNIQUE, CHECK у (`S`, `M`, `L`) |
+| `price_per_day` | REAL | NOT NULL, CHECK > 0 |
+| `overdue_rate` | REAL | NOT NULL, DEFAULT 1.5, CHECK ≥ 1 |
+
+**`cells`**: комірки
+
+| Поле | Тип | Обмеження |
+|---|---|---|
+| `id` | INTEGER | **PK**, AUTOINCREMENT |
+| `number` | TEXT | NOT NULL, UNIQUE |
+| `size` | TEXT | NOT NULL, **FK** → `tariffs.cell_size` |
+| `status` | TEXT | NOT NULL, DEFAULT 'Вільна', CHECK у (Вільна, Зайнята, Несправна) |
+| `location` | TEXT | — |
+
+**`clients`**: клієнти
+
+| Поле | Тип | Обмеження |
+|---|---|---|
+| `id` | INTEGER | **PK**, AUTOINCREMENT |
+| `full_name` | TEXT | NOT NULL, не порожній |
+| `phone` | TEXT | NOT NULL, UNIQUE |
+| `document` | TEXT | — |
+| `registered_at` | TEXT | NOT NULL |
+
+**`storages`**: розміщення
+
+| Поле | Тип | Обмеження |
+|---|---|---|
+| `id` | INTEGER | **PK**, AUTOINCREMENT (номер квитанції) |
+| `client_id` | INTEGER | NOT NULL, **FK** → `clients.id`, ON DELETE RESTRICT |
+| `cell_id` | INTEGER | NOT NULL, **FK** → `cells.id`, ON DELETE RESTRICT |
+| `access_code` | TEXT | NOT NULL |
+| `description` | TEXT | — |
+| `placed_at` | TEXT | NOT NULL |
+| `planned_days` | INTEGER | NOT NULL, CHECK від 1 до 30 |
+| `price_per_day` | REAL | NOT NULL, CHECK > 0 |
+| `overdue_rate` | REAL | NOT NULL, CHECK ≥ 1 |
+| `returned_at` | TEXT | NULL, поки речі в комірці |
+| `total_price` | REAL | NULL, поки речі в комірці |
+| `status` | TEXT | NOT NULL, DEFAULT 'Активне', CHECK у (Активне, Завершене) |
+
+### 5.2. Зв'язки між таблицями
+
+| Зв'язок | Тип | Пояснення |
+|---|---|---|
+| `storages.client_id` → `clients.id` | N : 1 | У клієнта багато розміщень. `ON DELETE RESTRICT` не дає видалити клієнта, у якого є розміщення |
+| `storages.cell_id` → `cells.id` | N : 1 | У комірки багато розміщень у різний час. Видалити комірку з історією розміщень не можна |
+| `cells.size` → `tariffs.cell_size` | N : 1 | Кожна комірка має тариф свого розміру. Не можна створити комірку розміру, для якого немає тарифу |
+
+### 5.3. Індекси
+
+| Індекс | Призначення |
+|---|---|
+| `ux_storages_active_cell`: UNIQUE (`cell_id`) WHERE `status = 'Активне'` | На рівні БД гарантує, що в комірці не більше одного активного розміщення (BR-02) |
+| `ix_storages_client` (`client_id`) | Швидкий пошук розміщень клієнта |
+| `ix_storages_status` (`status`) | Швидке отримання активних і прострочених розміщень |
+
+### 5.4. Проєкт SQL-схеми
+
+Це проєкт схеми. Реалізація в `database.py` буде на етапі розробки (день 7).
+
+```sql
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS tariffs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    cell_size     TEXT    NOT NULL UNIQUE CHECK (cell_size IN ('S', 'M', 'L')),
+    price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
+    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS cells (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    number   TEXT    NOT NULL UNIQUE,
+    size     TEXT    NOT NULL REFERENCES tariffs (cell_size)
+                     ON UPDATE CASCADE ON DELETE RESTRICT,
+    status   TEXT    NOT NULL DEFAULT 'Вільна'
+                     CHECK (status IN ('Вільна', 'Зайнята', 'Несправна')),
+    location TEXT
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name     TEXT    NOT NULL CHECK (length(trim(full_name)) > 0),
+    phone         TEXT    NOT NULL UNIQUE,
+    document      TEXT,
+    registered_at TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS storages (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id     INTEGER NOT NULL REFERENCES clients (id) ON DELETE RESTRICT,
+    cell_id       INTEGER NOT NULL REFERENCES cells (id)   ON DELETE RESTRICT,
+    access_code   TEXT    NOT NULL,
+    description   TEXT,
+    placed_at     TEXT    NOT NULL,
+    planned_days  INTEGER NOT NULL CHECK (planned_days BETWEEN 1 AND 30),
+    price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
+    overdue_rate  REAL    NOT NULL CHECK (overdue_rate >= 1),
+    returned_at   TEXT,
+    total_price   REAL,
+    status        TEXT    NOT NULL DEFAULT 'Активне'
+                          CHECK (status IN ('Активне', 'Завершене'))
+);
+
+-- Одна комірка може мати лише одне активне розміщення (BR-02)
+CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
+    ON storages (cell_id) WHERE status = 'Активне';
+
+CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);
+CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
+```
+
+### 5.5. Відповідність класів і таблиць
+
+| Клас | Таблиця | Примітка |
+|---|---|---|
+| `Client` | `clients` | Один до одного за полями |
+| `Cell` | `cells` | `size` і `status` зберігаються як текстові значення переліків |
+| `Tariff` | `tariffs` | Один до одного за полями |
+| `Storage` | `storages` | Дати зберігаються як текст ISO 8601 і перетворюються на `datetime` під час читання |
