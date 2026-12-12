@@ -15,6 +15,7 @@ from models import MAX_DAYS, MIN_DAYS, Cell, Client, DomainError, Storage, calcu
 from services import (
     CellService,
     ClientService,
+    NoFreeCellError,
     ReportService,
     StorageService,
     TariffService,
@@ -22,7 +23,7 @@ from services import (
 
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 LINE = "=" * 50
 
 
@@ -401,25 +402,72 @@ class ConsoleApp:
 
     # ---------- 6–9. Розміщення ----------
 
-    def place_items(self) -> None:
+    def find_or_register_client(self) -> Client | None:
+        """Передумова розміщення: клієнт зареєстрований. Якщо ні — пропонує реєстрацію."""
         key = ask_text("ID або телефон клієнта: ")
-        client = self.clients.get(int(key)) if key.isdigit() else self.clients.get_by_phone(key)
-        print(f"Клієнт: {client.full_name}")
+        try:
+            return (self.clients.get(int(key)) if key.isdigit()
+                    else self.clients.get_by_phone(key))
+        except DomainError as error:
+            print(error)
+            if not confirm("Зареєструвати нового клієнта?"):
+                return None
+            full_name = ask_text("ПІБ: ")
+            phone = key if Client.is_valid_phone(key) else ask_phone()
+            document = ask_text("Документ (Enter — пропустити): ", required=False)
+            client = self.clients.add(full_name, phone, document)
+            print(f"Клієнта зареєстровано. ID: {client.id}")
+            return client
+
+    def place_items(self) -> None:
+        """Основний бізнес-процес: розміщення речей на зберігання (UC-03)."""
+        client = self.find_or_register_client()
+        if client is None:
+            print("Розміщення скасовано.")
+            return
+        print(f"Клієнт: {client.full_name}, {client.phone}")
         size = ask_size()
         days = ask_int(f"Кількість діб ({MIN_DAYS}–{MAX_DAYS}): ", MIN_DAYS, MAX_DAYS)
+
+        try:
+            offer = self.storages.quote(client.id, size, days)
+        except NoFreeCellError as error:
+            print(error)
+            if not error.alternatives:
+                print("Розміщення неможливе: усі комірки потрібного розміру зайняті.")
+                return
+            size = error.alternatives[0]
+            if not confirm(f"Розмістити в комірці розміру {size}?"):
+                print("Розміщення скасовано.")
+                return
+            offer = self.storages.quote(client.id, size, days)
+
         description = ask_text("Опис речей (Enter — пропустити): ", required=False)
+        print("\nПеревірте дані розміщення:")
+        print(f"  Клієнт:       {offer.client.full_name}")
+        print(f"  Комірка:      {offer.cell.number} (розмір {offer.cell.size.value})")
+        print(f"  Оплачено діб: {offer.days} × {offer.tariff.price_per_day:.2f} грн")
+        print(f"  Сума:         {offer.amount:.2f} грн")
+        print(f"  Після {offer.days} діб кожна наступна доба коштує "
+              f"{offer.tariff.price_per_day * offer.tariff.overdue_rate:.2f} грн.")
+        if not confirm("Оформити розміщення?"):
+            print("Розміщення скасовано. Дані не змінено.")
+            return
+
         storage = self.storages.place(client.id, size, days, description)
         cell = self.cells.get(storage.cell_id)
+        prepaid = calculate_price(storage.price_per_day, storage.overdue_rate,
+                                  storage.planned_days, storage.planned_days)
         print("\nРечі розміщено. КВИТАНЦІЯ")
         print(f"  Номер квитанції: {storage.id}")
-        print(f"  Комірка:         {cell.number} (розмір {cell.size.value})")
+        print(f"  Клієнт:          {client.full_name}")
+        print(f"  Комірка:         {cell.number} (розмір {cell.size.value}) — {cell.status.value}")
         print(f"  Код доступу:     {storage.access_code}")
         print(f"  Дата розміщення: {storage.placed_at:%d.%m.%Y %H:%M}")
         print(f"  Оплачено діб:    {storage.planned_days}")
-        prepaid = calculate_price(storage.price_per_day, storage.overdue_rate,
-                                  storage.planned_days, storage.planned_days)
         print(f"  До сплати:       {prepaid:.2f} грн "
               f"({storage.planned_days} × {storage.price_per_day:.2f})")
+        print("Повідомте клієнту номер квитанції та код доступу: без них речі не видаються.")
 
     def issue_items(self) -> None:
         self.storages.issue(0, "")

@@ -85,7 +85,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>StorageService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database<BR/>- cells: CellService<BR/>- tariffs: TariffService</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ issue(storage_id, code): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id): None<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, status=None): list[tuple]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ issue(storage_id, code): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id): None<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, status=None): list[tuple]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
 </TABLE>>];
 
     ReportService [label=<
@@ -95,11 +95,18 @@ digraph ClassDiagram {
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ occupancy(): dict[CellSize, dict]<BR/>+ revenue(date_from, date_to): float<BR/>+ overdue(now): list[Storage]</TD></TR>
 </TABLE>>];
 
+    PlacementQuote [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><I>«dataclass»</I><BR/><B>PlacementQuote</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ client: Client<BR/>+ cell: Cell<BR/>+ tariff: Tariff<BR/>+ days: int</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ amount: float  «property»</TD></TR>
+</TABLE>>];
+
     // ---------- Розташування (рядки та порядок) ----------
     { rank=same; StorageStatus; CellStatus; CellSize; }
     { rank=same; Client; Storage; Cell; Tariff; }
     { rank=same; ClientService; StorageService; ReportService; CellService; TariffService; }
-    { rank=same; Database; }
+    { rank=same; Database; PlacementQuote; }
     StorageStatus -> CellStatus -> CellSize [style=invis];
     Client -> Storage -> Cell -> Tariff [style=invis];
     ClientService -> StorageService -> ReportService -> CellService -> TariffService [style=invis];
@@ -131,6 +138,7 @@ digraph ClassDiagram {
     ClientService  -> Database [arrowhead=vee];
     StorageService -> Database [arrowhead=vee];
     ReportService  -> Database [arrowhead=vee];
+    StorageService -> PlacementQuote [style=dashed, arrowhead=vee, xlabel="«create»"];
     CellService    -> Database [arrowhead=vee];
     TariffService  -> Database [arrowhead=vee];
 }

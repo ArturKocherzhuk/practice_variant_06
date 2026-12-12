@@ -5,15 +5,18 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
-Стан реалізації (день 8): CRUD через параметризовані SQL-запити
+Стан реалізації (день 9): CRUD через параметризовані SQL-запити
 INSERT, SELECT, UPDATE, DELETE для клієнтів, комірок, тарифів і розміщень
-з контролем зв'язків між таблицями. Пошук, видача речей і звіти поки кидають
-NotImplementedYet, а меню показує «Функція буде реалізована пізніше».
+з контролем зв'язків між таблицями; основний бізнес-процес «Розміщення речей»
+(попередній розрахунок, перевірка правил, узгоджені зміни в одній транзакції).
+Пошук, видача речей і звіти поки кидають NotImplementedYet, а меню показує
+«Функція буде реалізована пізніше».
 """
 
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from database import Database
@@ -24,13 +27,17 @@ from models import (
     Client,
     DomainError,
     Storage,
+    MAX_DAYS,
+    MIN_DAYS,
     StorageStatus,
     Tariff,
+    calculate_price,
     to_enum,
 )
 
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 DATE_FORMAT = "%Y-%m-%d"
+SIZE_ORDER = ("S", "M", "L")
 
 
 class NotImplementedYet(NotImplementedError):
@@ -310,6 +317,34 @@ class TariffService:
 # Розміщення
 # --------------------------------------------------------------------------
 
+class NoFreeCellError(DomainError):
+    """Немає вільної комірки потрібного розміру; alternatives — більші розміри, де є місця."""
+
+    def __init__(self, size: str, alternatives: list[str]) -> None:
+        self.size = size
+        self.alternatives = alternatives
+        text = f"Немає вільних комірок розміру {size}."
+        if alternatives:
+            text += f" Є вільні комірки більшого розміру: {', '.join(alternatives)}."
+        super().__init__(text)
+
+
+@dataclass
+class PlacementQuote:
+    """Попередній розрахунок розміщення: що буде оформлено і скільки це коштує."""
+
+    client: Client
+    cell: Cell
+    tariff: Tariff
+    days: int
+
+    @property
+    def amount(self) -> float:
+        """Сума за оплачений термін за поточним тарифом."""
+        return calculate_price(self.tariff.price_per_day, self.tariff.overdue_rate,
+                               self.days, self.days)
+
+
 class StorageService:
     """Розміщення і видача речей, розрахунок вартості."""
 
@@ -318,21 +353,35 @@ class StorageService:
         self.cells = cells
         self.tariffs = tariffs
 
-    def place(self, client_id: int, size: str, days: int, description: str) -> Storage:
+    def quote(self, client_id: int, size: str, days: int) -> PlacementQuote:
         """
-        Розміщує речі (UC-03): підбирає вільну комірку потрібного розміру,
-        фіксує тариф, створює квитанцію (INSERT) і позначає комірку зайнятою.
+        Крок 1 бізнес-процесу «Розміщення речей»: перевіряє передумови
+        і підбирає комірку, нічого не змінюючи в БД.
         """
-        if self.db.fetch_one("SELECT id FROM clients WHERE id = ?", (client_id,)) is None:
+        if not MIN_DAYS <= days <= MAX_DAYS:
+            raise DomainError(f"Термін зберігання має бути від {MIN_DAYS} до {MAX_DAYS} діб.")
+        row = self.db.fetch_one("SELECT * FROM clients WHERE id = ?", (client_id,))
+        if row is None:
             raise DomainError(f"Клієнта з ID {client_id} не знайдено.")
+        client = row_to_client(row)
         tariff = self.tariffs.get(size)
         free_cells = self.cells.list_free(tariff.cell_size.value)
         if not free_cells:
-            raise DomainError(f"Немає вільних комірок розміру {tariff.cell_size.value}.")
-        cell = free_cells[0]
+            raise NoFreeCellError(tariff.cell_size.value,
+                                  self._larger_free_sizes(tariff.cell_size.value))
+        return PlacementQuote(client, free_cells[0], tariff, days)
 
-        storage = Storage(client_id, cell.id, days, tariff.price_per_day,
-                          tariff.overdue_rate, description=description)
+    def place(self, client_id: int, size: str, days: int, description: str) -> Storage:
+        """
+        Крок 2 бізнес-процесу (UC-03): створює квитанцію (INSERT INTO storages)
+        і позначає комірку зайнятою (UPDATE cells) в одній транзакції.
+        Комірка займається лише якщо вона досі вільна; інакше всі зміни
+        скасовуються, і БД залишається узгодженою.
+        """
+        offer = self.quote(client_id, size, days)
+        cell = offer.cell
+        storage = Storage(offer.client.id, cell.id, days, offer.tariff.price_per_day,
+                          offer.tariff.overdue_rate, description=description)
         cell.occupy()
         with self.db.transaction():
             storage.id = self.db.execute(
@@ -344,9 +393,18 @@ class StorageService:
                  storage.planned_days, storage.price_per_day, storage.overdue_rate,
                  storage.status.value),
             )
-            self.db.execute("UPDATE cells SET status = ? WHERE id = ?",
-                            (cell.status.value, cell.id))
+            changed = self.db.execute(
+                "UPDATE cells SET status = ? WHERE id = ? AND status = ?",
+                (CellStatus.OCCUPIED.value, cell.id, CellStatus.FREE.value),
+            )
+            if changed != 1:
+                raise DomainError(f"Комірка {cell.number} вже недоступна. Спробуйте ще раз.")
         return storage
+
+    def _larger_free_sizes(self, size: str) -> list[str]:
+        """Більші за size розміри, для яких є вільні комірки (BR-12)."""
+        larger = SIZE_ORDER[SIZE_ORDER.index(size) + 1:]
+        return [s for s in larger if self.cells.list_free(s)]
 
     def calculate_price(self, storage: Storage, now: datetime) -> float:
         """Вартість зберігання рахує сам об'єкт Storage (предметна логіка)."""
