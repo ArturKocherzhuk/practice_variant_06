@@ -45,6 +45,22 @@ CREATE TABLE IF NOT EXISTS storages (
                           CHECK (status IN ('Активне', 'Завершене'))
 );
 
+-- Історія операцій (BR-14). storage_id без зовнішнього ключа:
+-- номер квитанції зберігається в історії навіть після скасування.
+CREATE TABLE IF NOT EXISTS operations (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    operation  TEXT    NOT NULL
+                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено')),
+    storage_id INTEGER,
+    client_id  INTEGER REFERENCES clients (id) ON DELETE RESTRICT,
+    cell_id    INTEGER REFERENCES cells (id)   ON DELETE RESTRICT,
+    amount     REAL    NOT NULL DEFAULT 0,
+    details    TEXT,
+    created_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_operations_storage ON operations (storage_id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
     ON storages (cell_id) WHERE status = 'Активне';
 CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);

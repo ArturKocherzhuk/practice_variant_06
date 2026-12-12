@@ -11,10 +11,21 @@ from __future__ import annotations
 from typing import Callable, Sequence
 
 from database import Database, DatabaseError
-from models import MAX_DAYS, MIN_DAYS, Cell, Client, DomainError, Storage, calculate_price
+from models import (
+    CANCEL_WINDOW_MINUTES,
+    MAX_DAYS,
+    MIN_DAYS,
+    Cell,
+    Client,
+    DomainError,
+    Operation,
+    Storage,
+    calculate_price,
+)
 from services import (
     CellService,
     ClientService,
+    HistoryService,
     NoFreeCellError,
     ReportService,
     StorageService,
@@ -23,7 +34,7 @@ from services import (
 
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 LINE = "=" * 50
 
 
@@ -166,7 +177,8 @@ class ConsoleApp:
         self.clients = ClientService(db)
         self.cells = CellService(db)
         self.tariffs = TariffService(db)
-        self.storages = StorageService(db, self.cells, self.tariffs)
+        self.history = HistoryService(db)
+        self.storages = StorageService(db, self.cells, self.tariffs, self.history)
         self.reports = ReportService(db)
 
         # ключ пункту -> (назва пункту, обробник)
@@ -179,7 +191,7 @@ class ConsoleApp:
             "6": ("Розмістити речі", self.place_items),
             "7": ("Видати речі", self.issue_items),
             "8": ("Переглянути вільні комірки", self.show_free_cells),
-            "9": ("Розміщення: перегляд, зміна, скасування", self.show_storages),
+            "9": ("Розміщення: перегляд, зміна, скасування, історія", self.show_storages),
             "10": ("Звіти", self.show_reports),
         }
 
@@ -448,7 +460,7 @@ class ConsoleApp:
         print(f"  Комірка:      {offer.cell.number} (розмір {offer.cell.size.value})")
         print(f"  Оплачено діб: {offer.days} × {offer.tariff.price_per_day:.2f} грн")
         print(f"  Сума:         {offer.amount:.2f} грн")
-        print(f"  Після {offer.days} діб кожна наступна доба коштує "
+        print(f"  Кожна доба понад оплачений термін коштуватиме "
               f"{offer.tariff.price_per_day * offer.tariff.overdue_rate:.2f} грн.")
         if not confirm("Оформити розміщення?"):
             print("Розміщення скасовано. Дані не змінено.")
@@ -470,7 +482,27 @@ class ConsoleApp:
         print("Повідомте клієнту номер квитанції та код доступу: без них речі не видаються.")
 
     def issue_items(self) -> None:
-        self.storages.issue(0, "")
+        """Завершення бізнес-процесу: видача речей і розрахунок (UC-04)."""
+        storage_id = ask_int("Номер квитанції: ", 1)
+        code = ask_text("Код доступу: ")
+        quote = self.storages.check_issue(storage_id, code)
+        s = quote.storage
+        print(f"\nКвитанція №{s.id}: {quote.client_name}, комірка {quote.cell_number}")
+        print(f"  Розміщено:        {s.placed_at:%d.%m.%Y %H:%M}")
+        print(f"  Зберігалось діб:  {quote.actual_days} (оплачено при оформленні: {s.planned_days})")
+        print(f"  Основна сума:     {quote.regular_amount:.2f} грн "
+              f"({min(quote.actual_days, s.planned_days)} × {s.price_per_day:.2f})")
+        if quote.overdue_days:
+            print(f"  Прострочення:     {quote.overdue_amount:.2f} грн "
+                  f"({quote.overdue_days} × {s.price_per_day:.2f} × {s.overdue_rate:g})")
+        print(f"  РАЗОМ:            {quote.total:.2f} грн")
+        if not confirm("Підтвердити оплату і видати речі?"):
+            print("Видачу скасовано. Речі залишаються в комірці.")
+            return
+        storage = self.storages.issue(storage_id, code)
+        print(f"Речі видано. Квитанцію №{storage.id} закрито ({storage.status.value}), "
+              f"сплачено {storage.total_price:.2f} грн.")
+        print(f"Комірка {quote.cell_number} знову вільна.")
 
     def show_free_cells(self) -> None:
         size = ask_text("Розмір (S, M, L або Enter — усі): ", required=False)
@@ -484,7 +516,9 @@ class ConsoleApp:
                 self.storages.list_with_details(status="Активне"), "Активних розміщень немає.")),
             "3": ("Розміщення за номером квитанції", self.show_storage_by_id),
             "4": ("Змінити опис речей", self.edit_storage),
-            "5": ("Скасувати помилкове розміщення", self.cancel_storage),
+            "5": (f"Скасувати розміщення (до {CANCEL_WINDOW_MINUTES} хв після оформлення)",
+                  self.cancel_storage),
+            "6": ("Історія операцій", self.show_history),
         })
 
     def show_storage_by_id(self) -> None:
@@ -498,6 +532,24 @@ class ConsoleApp:
         print(f"  Тариф:     {storage.price_per_day:.2f} грн/доба, прострочення ×{storage.overdue_rate:g}")
         if storage.description:
             print(f"  Речі:      {storage.description}")
+        if storage.total_price is not None:
+            print(f"  Видано:    {storage.returned_at:%d.%m.%Y %H:%M}, "
+                  f"сплачено {storage.total_price:.2f} грн")
+        self.print_history(self.history.list(storage.id), "Історія квитанції:")
+
+    @staticmethod
+    def print_history(operations: list[Operation], title: str = "Історія операцій:") -> None:
+        if not operations:
+            print("Історія операцій порожня.")
+            return
+        print(title)
+        print_table(("Дата", "Операція", "Квитанція", "Сума, грн", "Деталі"),
+                    [(f"{o.created_at:%d.%m.%Y %H:%M}", o.operation.value,
+                      o.storage_id or "—", f"{o.amount:.2f}" if o.amount else "—",
+                      o.details or "—") for o in operations])
+
+    def show_history(self) -> None:
+        self.print_history(self.history.list(), "Останні операції (нові зверху):")
 
     def edit_storage(self) -> None:
         storage = self.storages.get(ask_int("Номер квитанції: ", 1))
@@ -510,14 +562,12 @@ class ConsoleApp:
         storage = self.storages.get(ask_int("Номер квитанції для скасування: ", 1))
         cell = self.cells.get(storage.cell_id)
         print(f"Квитанція №{storage.id}, комірка {cell.number}, {storage.status.value}")
-        if storage.status.value != "Активне":
-            print("Завершене розміщення видаляти не можна: це історія оплат.")
-            return
-        if not confirm("Видалити квитанцію і звільнити комірку?"):
+        if not confirm("Скасувати розміщення без оплати і звільнити комірку?"):
             print("Скасування відмінено.")
             return
         self.storages.cancel(storage.id)
-        print(f"Квитанцію №{storage.id} видалено, комірка {cell.number} знову вільна.")
+        print(f"Розміщення №{storage.id} скасовано, комірка {cell.number} знову вільна. "
+              "Запис про скасування збережено в історії.")
 
     # ---------- 10. Звіти ----------
 

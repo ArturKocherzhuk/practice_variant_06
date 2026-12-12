@@ -5,12 +5,12 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
-Стан реалізації (день 9): CRUD через параметризовані SQL-запити
-INSERT, SELECT, UPDATE, DELETE для клієнтів, комірок, тарифів і розміщень
-з контролем зв'язків між таблицями; основний бізнес-процес «Розміщення речей»
-(попередній розрахунок, перевірка правил, узгоджені зміни в одній транзакції).
-Пошук, видача речей і звіти поки кидають NotImplementedYet, а меню показує
-«Функція буде реалізована пізніше».
+Стан реалізації (день 10): CRUD через параметризовані SQL-запити
+INSERT, SELECT, UPDATE, DELETE з контролем зв'язків між таблицями; повний
+життєвий цикл бізнес-процесу: розміщення → видача з розрахунком або
+скасування за правилами; історія операцій у таблиці operations; пов'язані
+записи оновлюються узгоджено в одній транзакції. Пошук і звіти поки кидають
+NotImplementedYet, а меню показує «Функція буде реалізована пізніше».
 """
 
 from __future__ import annotations
@@ -27,8 +27,11 @@ from models import (
     Client,
     DomainError,
     Storage,
+    CANCEL_WINDOW_MINUTES,
     MAX_DAYS,
     MIN_DAYS,
+    Operation,
+    OperationType,
     StorageStatus,
     Tariff,
     calculate_price,
@@ -89,6 +92,56 @@ def row_to_storage(row: sqlite3.Row) -> Storage:
         status=row["status"],
         id=row["id"],
     )
+
+
+def row_to_operation(row: sqlite3.Row) -> Operation:
+    return Operation(row["operation"], row["storage_id"], row["client_id"], row["cell_id"],
+                     row["amount"], row["details"] or "", parse_datetime(row["created_at"]),
+                     id=row["id"])
+
+
+def now_seconds() -> datetime:
+    return datetime.now().replace(microsecond=0)
+
+
+# --------------------------------------------------------------------------
+# Історія операцій
+# --------------------------------------------------------------------------
+
+class HistoryService:
+    """Запис і перегляд історії операцій (таблиця operations, BR-14)."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def log(self, operation: Operation) -> Operation:
+        """Додає запис в історію (INSERT). У транзакції фіксується разом з нею."""
+        operation.id = self.db.execute(
+            "INSERT INTO operations (operation, storage_id, client_id, cell_id, amount, "
+            "details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (operation.operation.value, operation.storage_id, operation.client_id,
+             operation.cell_id, operation.amount, operation.details,
+             format_datetime(operation.created_at)),
+        )
+        return operation
+
+    def list(self, storage_id: int | None = None, limit: int = 50) -> list[Operation]:
+        """Історія для квитанції (у хронологічному порядку) або останні записи загалом."""
+        if storage_id is not None:
+            rows = self.db.fetch_all(
+                "SELECT * FROM operations WHERE storage_id = ? ORDER BY id", (storage_id,))
+        else:
+            rows = self.db.fetch_all(
+                "SELECT * FROM operations ORDER BY id DESC LIMIT ?", (limit,))
+        return [row_to_operation(r) for r in rows]
+
+    def count_for(self, column: str, value: int) -> int:
+        """Кількість записів історії для клієнта або комірки."""
+        if column not in ("client_id", "cell_id"):
+            raise ValueError(column)
+        row = self.db.fetch_one(f"SELECT COUNT(*) AS n FROM operations WHERE {column} = ?",
+                                (value,))
+        return row["n"]
 
 
 # --------------------------------------------------------------------------
@@ -167,6 +220,8 @@ class ClientService:
             raise DomainError(
                 "Видалення заборонене: у клієнта є історія розміщень "
                 f"({counts['total']}), її потрібно зберегти для звітів.")
+        if HistoryService(self.db).count_for("client_id", client_id):
+            raise DomainError("Видалення заборонене: клієнт є в історії операцій.")
         self.db.execute("DELETE FROM clients WHERE id = ?", (client_id,))
 
 
@@ -270,6 +325,9 @@ class CellService:
             raise DomainError(
                 f"Видалення заборонене: з коміркою пов'язано {row['total']} розміщень "
                 "в історії. Позначте її як несправну замість видалення.")
+        if HistoryService(self.db).count_for("cell_id", cell.id):
+            raise DomainError("Видалення заборонене: комірка є в історії операцій. "
+                              "Позначте її як несправну замість видалення.")
         self.db.execute("DELETE FROM cells WHERE id = ?", (cell.id,))
 
 
@@ -345,13 +403,32 @@ class PlacementQuote:
                                self.days, self.days)
 
 
+@dataclass
+class IssueQuote:
+    """Розрахунок під час видачі: скільки діб зберігалися речі і скільки сплатити."""
+
+    storage: Storage
+    client_name: str
+    cell_number: str
+    actual_days: int
+    overdue_days: int
+    regular_amount: float
+    overdue_amount: float
+
+    @property
+    def total(self) -> float:
+        return round(self.regular_amount + self.overdue_amount, 2)
+
+
 class StorageService:
     """Розміщення і видача речей, розрахунок вартості."""
 
-    def __init__(self, db: Database, cells: CellService, tariffs: TariffService) -> None:
+    def __init__(self, db: Database, cells: CellService, tariffs: TariffService,
+                 history: HistoryService | None = None) -> None:
         self.db = db
         self.cells = cells
         self.tariffs = tariffs
+        self.history = history or HistoryService(db)
 
     def quote(self, client_id: int, size: str, days: int) -> PlacementQuote:
         """
@@ -399,6 +476,10 @@ class StorageService:
             )
             if changed != 1:
                 raise DomainError(f"Комірка {cell.number} вже недоступна. Спробуйте ще раз.")
+            self.history.log(Operation(
+                OperationType.PLACE, storage.id, storage.client_id, cell.id,
+                offer.amount, f"комірка {cell.number}, діб: {days}",
+                created_at=storage.placed_at))
         return storage
 
     def _larger_free_sizes(self, size: str) -> list[str]:
@@ -410,8 +491,77 @@ class StorageService:
         """Вартість зберігання рахує сам об'єкт Storage (предметна логіка)."""
         return storage.calculate_price(now)
 
-    def issue(self, storage_id: int, code: str) -> Storage:
-        raise NotImplementedYet()
+    def check_issue(self, storage_id: int, code: str,
+                    now: datetime | None = None) -> IssueQuote:
+        """
+        Крок 1 завершення процесу (UC-04): перевіряє, що речі можна видати,
+        і рахує суму (UC-12, UC-13). Нічого не змінює, крім запису в історії
+        про відхилену спробу.
+        """
+        now = now or now_seconds()
+        row = self.db.fetch_one(
+            "SELECT s.*, c.full_name AS client_name, k.number AS cell_number "
+            "FROM storages s JOIN clients c ON c.id = s.client_id "
+            "JOIN cells k ON k.id = s.cell_id WHERE s.id = ?", (storage_id,))
+        if row is None:
+            self._reject(storage_id, None, None, "квитанцію не знайдено")
+            raise DomainError("Невірний номер квитанції або код доступу.")
+        storage = row_to_storage(row)
+        if storage.status is StorageStatus.COMPLETED:
+            self._reject(storage.id, storage.client_id, storage.cell_id, "повторна видача")
+            raise DomainError(
+                f"Розміщення вже завершене: речі видано "
+                f"{storage.returned_at:%d.%m.%Y %H:%M}, сплачено {storage.total_price:.2f} грн.")
+        if not storage.check_code(code):
+            self._reject(storage.id, storage.client_id, storage.cell_id, "невірний код доступу")
+            raise DomainError("Невірний номер квитанції або код доступу.")
+
+        actual = storage.actual_days(now)
+        overdue = storage.overdue_days(now)
+        regular = round(storage.price_per_day * min(actual, storage.planned_days), 2)
+        overdue_amount = round(storage.price_per_day * storage.overdue_rate * overdue, 2)
+        return IssueQuote(storage, row["client_name"], row["cell_number"],
+                          actual, overdue, regular, overdue_amount)
+
+    def issue(self, storage_id: int, code: str, now: datetime | None = None) -> Storage:
+        """
+        Крок 2 завершення процесу: в одній транзакції завершує розміщення
+        (UPDATE storages), звільняє комірку (UPDATE cells) і записує видачу
+        в історію (INSERT INTO operations). Повторне завершення неможливе.
+        """
+        now = now or now_seconds()
+        quote = self.check_issue(storage_id, code, now)
+        storage = quote.storage
+        cell = self.cells.get(storage.cell_id)
+        storage.complete(now, quote.total)
+        cell.release()
+        with self.db.transaction():
+            changed = self.db.execute(
+                "UPDATE storages SET returned_at = ?, total_price = ?, status = ? "
+                "WHERE id = ? AND status = ?",
+                (format_datetime(storage.returned_at), storage.total_price,
+                 storage.status.value, storage.id, StorageStatus.ACTIVE.value),
+            )
+            if changed != 1:
+                raise DomainError("Розміщення вже завершене іншою операцією.")
+            changed = self.db.execute(
+                "UPDATE cells SET status = ? WHERE id = ? AND status = ?",
+                (CellStatus.FREE.value, cell.id, CellStatus.OCCUPIED.value),
+            )
+            if changed != 1:
+                raise DomainError(f"Комірка {cell.number} має неочікуваний стан.")
+            details = f"діб: {quote.actual_days}"
+            if quote.overdue_days:
+                details += f", прострочено діб: {quote.overdue_days}"
+            self.history.log(Operation(OperationType.ISSUE, storage.id, storage.client_id,
+                                       cell.id, storage.total_price, details, created_at=now))
+        return storage
+
+    def _reject(self, storage_id: int | None, client_id: int | None,
+                cell_id: int | None, reason: str) -> None:
+        """Фіксує в історії відхилену спробу видачі (окремо від транзакцій)."""
+        self.history.log(Operation(OperationType.REJECTED, storage_id, client_id, cell_id,
+                                   0, f"видача: {reason}"))
 
     def update_description(self, storage_id: int, description: str) -> Storage:
         """Змінює опис речей активного розміщення (UPDATE)."""
@@ -423,21 +573,31 @@ class StorageService:
                         (storage.description, storage.id))
         return storage
 
-    def cancel(self, storage_id: int) -> None:
+    def cancel(self, storage_id: int, now: datetime | None = None) -> None:
         """
-        Скасовує помилково оформлене активне розміщення: видаляє квитанцію
-        (DELETE) і звільняє комірку (UPDATE) в одній транзакції.
-        Завершені розміщення видаляти не можна: це історія оплат.
+        Скасовує помилково оформлене розміщення без оплати (BR-13): лише активне
+        і лише протягом CANCEL_WINDOW_MINUTES хвилин після оформлення.
+        В одній транзакції видаляє квитанцію (DELETE), звільняє комірку (UPDATE)
+        і записує скасування в історію (INSERT INTO operations).
         """
+        now = now or now_seconds()
         storage = self.get(storage_id)
         if storage.status is not StorageStatus.ACTIVE:
-            raise DomainError("Завершене розміщення видаляти не можна: це історія оплат.")
+            raise DomainError("Завершене розміщення скасувати не можна: це історія оплат.")
+        if not storage.can_be_cancelled(now):
+            raise DomainError(
+                f"Скасування можливе лише протягом {CANCEL_WINDOW_MINUTES} хв після "
+                "оформлення. Оформіть видачу речей з оплатою (меню 7).")
         cell = self.cells.get(storage.cell_id)
         cell.release()
         with self.db.transaction():
-            self.db.execute("DELETE FROM storages WHERE id = ?", (storage.id,))
+            self.db.execute("DELETE FROM storages WHERE id = ? AND status = ?",
+                            (storage.id, StorageStatus.ACTIVE.value))
             self.db.execute("UPDATE cells SET status = ? WHERE id = ?",
                             (cell.status.value, cell.id))
+            self.history.log(Operation(OperationType.CANCEL, storage.id, storage.client_id,
+                                       cell.id, 0, f"комірка {cell.number}, без оплати",
+                                       created_at=now))
 
     def get(self, storage_id: int) -> Storage:
         """Розміщення за номером квитанції (SELECT)."""

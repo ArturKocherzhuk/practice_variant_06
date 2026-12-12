@@ -23,6 +23,33 @@ digraph ClassDiagram {
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">ACTIVE = "Активне"<BR/>COMPLETED = "Завершене"</TD></TR>
 </TABLE>>];
 
+    OperationType [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
+<TR><TD><I>«enumeration»</I><BR/><B>OperationType</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">PLACE = "Розміщення"<BR/>ISSUE = "Видача"<BR/>CANCEL = "Скасування"<BR/>REJECTED = "Відхилено"</TD></TR>
+</TABLE>>];
+
+    Operation [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><B>Operation</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- operation: OperationType<BR/>- storage_id: int | None<BR/>- client_id: int | None<BR/>- cell_id: int | None<BR/>- amount: float<BR/>- details: str<BR/>- created_at: datetime</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ __str__(): str</TD></TR>
+</TABLE>>];
+
+    HistoryService [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>HistoryService</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ log(operation): Operation<BR/>+ list(storage_id=None, limit=50): list[Operation]<BR/>+ count_for(column, value): int</TD></TR>
+</TABLE>>];
+
+    IssueQuote [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><I>«dataclass»</I><BR/><B>IssueQuote</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ storage: Storage<BR/>+ client_name: str<BR/>+ cell_number: str<BR/>+ actual_days: int<BR/>+ overdue_days: int<BR/>+ regular_amount: float<BR/>+ overdue_amount: float</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ total: float  «property»</TD></TR>
+</TABLE>>];
+
     // ---------- Класи предметної області ----------
     Client [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
@@ -49,7 +76,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Storage</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_overdue(now: datetime): bool<BR/>+ check_code(code: str): bool<BR/>+ calculate_price(now: datetime): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_overdue(now: datetime): bool<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ calculate_price(now: datetime): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     // ---------- Сервіси та доступ до даних ----------
@@ -84,8 +111,8 @@ digraph ClassDiagram {
     StorageService [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>StorageService</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database<BR/>- cells: CellService<BR/>- tariffs: TariffService</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ issue(storage_id, code): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id): None<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, status=None): list[tuple]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database<BR/>- cells: CellService<BR/>- tariffs: TariffService<BR/>- history: HistoryService</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ check_issue(storage_id, code, now=None): IssueQuote<BR/>+ issue(storage_id, code, now=None): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id, now=None): None<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, status=None): list[tuple]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
 </TABLE>>];
 
     ReportService [label=<
@@ -103,11 +130,16 @@ digraph ClassDiagram {
 </TABLE>>];
 
     // ---------- Розташування (рядки та порядок) ----------
-    { rank=same; StorageStatus; CellStatus; CellSize; }
-    { rank=same; Client; Storage; Cell; Tariff; }
-    { rank=same; ClientService; StorageService; ReportService; CellService; TariffService; }
-    { rank=same; Database; PlacementQuote; }
-    StorageStatus -> CellStatus -> CellSize [style=invis];
+    { rank=same; OperationType; StorageStatus; CellStatus; CellSize; }
+    { rank=same; Operation; Client; Storage; Cell; Tariff; }
+    { rank=same; HistoryService; ClientService; StorageService; ReportService; CellService; TariffService; }
+    { rank=same; Database; PlacementQuote; IssueQuote; }
+    OperationType -> StorageStatus -> CellStatus -> CellSize [style=invis];
+    OperationType -> Operation [style=invis];
+    Operation -> Client [style=invis];
+    HistoryService -> ClientService [style=invis];
+    Operation -> HistoryService [style=invis];
+    PlacementQuote -> IssueQuote [style=invis];
     Client -> Storage -> Cell -> Tariff [style=invis];
     ClientService -> StorageService -> ReportService -> CellService -> TariffService [style=invis];
     StorageStatus -> Storage [style=invis];
@@ -123,6 +155,10 @@ digraph ClassDiagram {
 
     // ---------- Використання переліків ----------
     Storage -> StorageStatus [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
+    Operation -> OperationType [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
+    HistoryService -> Operation [style=dashed, arrowhead=vee, constraint=false, xlabel="«create»"];
+    HistoryService -> Database [arrowhead=vee];
+    StorageService -> IssueQuote [style=dashed, arrowhead=vee, xlabel="«create»"];
     Cell    -> CellStatus    [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
     Cell    -> CellSize      [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
     Tariff  -> CellSize      [style=dashed, arrowhead=vee, constraint=false];

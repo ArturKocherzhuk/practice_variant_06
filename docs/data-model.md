@@ -7,7 +7,7 @@
 
 ## 1. Класи предметної області
 
-Програма має 4 класи предметної області (модуль `models.py`) і 3 переліки (`Enum`) для розмірів і статусів. Порушення правил предметної області позначаються винятком `DomainError`. Формулу вартості винесено у функцію `calculate_price()`, яку використовують `Tariff.calculate()` і `Storage.calculate_price()`.
+Програма має 4 основні класи предметної області (модуль `models.py`), клас запису історії `Operation` і 4 переліки (`Enum`) для розмірів, статусів і типів операцій. Порушення правил предметної області позначаються винятком `DomainError`. Формулу вартості винесено у функцію `calculate_price()`, яку використовують `Tariff.calculate()` і `Storage.calculate_price()`.
 
 ### 1.1. `Client`: клієнт камери схову
 
@@ -89,13 +89,28 @@
 
 Ціна й коефіцієнт копіюються з тарифу в розміщення в момент оформлення. Тоді зміна тарифу адміністратором не змінює вартість уже прийнятих речей (US-04).
 
-### 1.5. Переліки
+### 1.5. `Operation`: запис історії операцій
+
+| Атрибут | Тип | Опис |
+|---|---|---|
+| `id` | `int` | Унікальний ідентифікатор |
+| `operation` | `OperationType` | Розміщення / Видача / Скасування / Відхилено |
+| `storage_id` | `int \| None` | Номер квитанції |
+| `client_id`, `cell_id` | `int \| None` | Клієнт і комірка |
+| `amount` | `float` | Сума операції |
+| `details` | `str` | Деталі або причина відмови |
+| `created_at` | `datetime` | Дата й час |
+
+Метод `Storage.can_be_cancelled(now)` перевіряє правило BR-13: скасування лише активного розміщення протягом 15 хв.
+
+### 1.6. Переліки
 
 | Перелік | Значення | Де використовується |
 |---|---|---|
 | `CellSize` | `S`, `M`, `L` | `Cell.size`, `Tariff.cell_size` |
 | `CellStatus` | `FREE` «Вільна», `OCCUPIED` «Зайнята», `BROKEN` «Несправна» | `Cell.status` |
 | `StorageStatus` | `ACTIVE` «Активне», `COMPLETED` «Завершене» | `Storage.status` |
+| `OperationType` | `PLACE` «Розміщення», `ISSUE` «Видача», `CANCEL` «Скасування», `REJECTED` «Відхилено» | `Operation.operation` |
 
 Переліки замість рядків не дають записати в об'єкт неіснуючий розмір чи статус.
 
@@ -109,6 +124,8 @@
 | `TariffService` | `services.py` | Отримання й зміна тарифів |
 | `StorageService` | `services.py` | Розміщення речей, видача, розрахунок вартості, список і фільтрація розміщень, прострочені |
 | `ReportService` | `services.py` | Заповненість, виручка за період, прострочені розміщення |
+| `HistoryService` | `services.py` | Запис і перегляд історії операцій (таблиця `operations`) |
+| `PlacementQuote`, `IssueQuote` | `services.py` | Результати попереднього розрахунку під час розміщення і видачі |
 
 Класи предметної області не знають про базу даних. Сервіси читають рядки з БД через `Database`, перетворюють їх на об'єкти, викликають методи об'єктів (наприклад, `cell.occupy()`) і зберігають результат. Консольне меню (`main.py`) працює лише із сервісами.
 
@@ -188,12 +205,27 @@
 | `total_price` | REAL | NULL, поки речі в комірці |
 | `status` | TEXT | NOT NULL, DEFAULT 'Активне', CHECK у (Активне, Завершене) |
 
+**`operations`**: історія операцій (BR-14)
+
+| Поле | Тип | Обмеження |
+|---|---|---|
+| `id` | INTEGER | **PK**, AUTOINCREMENT |
+| `operation` | TEXT | NOT NULL, CHECK у (Розміщення, Видача, Скасування, Відхилено) |
+| `storage_id` | INTEGER | Номер квитанції, без FK: зберігається і після скасування |
+| `client_id` | INTEGER | **FK** → `clients.id`, ON DELETE RESTRICT |
+| `cell_id` | INTEGER | **FK** → `cells.id`, ON DELETE RESTRICT |
+| `amount` | REAL | NOT NULL, DEFAULT 0 |
+| `details` | TEXT | — |
+| `created_at` | TEXT | NOT NULL |
+
 ### 5.2. Зв'язки між таблицями
 
 | Зв'язок | Тип | Пояснення |
 |---|---|---|
 | `storages.client_id` → `clients.id` | N : 1 | У клієнта багато розміщень. `ON DELETE RESTRICT` не дає видалити клієнта, у якого є розміщення |
 | `storages.cell_id` → `cells.id` | N : 1 | У комірки багато розміщень у різний час. Видалити комірку з історією розміщень не можна |
+| `operations.client_id` → `clients.id` | N : 1 | Клієнт має багато записів в історії; клієнта з історією видалити не можна |
+| `operations.cell_id` → `cells.id` | N : 1 | Комірка має багато записів в історії; комірку з історією видалити не можна |
 | `cells.size` → `tariffs.cell_size` | N : 1 | Кожна комірка має тариф свого розміру. Не можна створити комірку розміру, для якого немає тарифу |
 
 ### 5.3. Індекси
@@ -210,7 +242,6 @@
 
 ```sql
 PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS tariffs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     cell_size     TEXT    NOT NULL UNIQUE CHECK (cell_size IN ('S', 'M', 'L')),
@@ -252,10 +283,24 @@ CREATE TABLE IF NOT EXISTS storages (
                           CHECK (status IN ('Активне', 'Завершене'))
 );
 
--- Одна комірка може мати лише одне активне розміщення (BR-02)
+-- Історія операцій (BR-14). storage_id без зовнішнього ключа:
+-- номер квитанції зберігається в історії навіть після скасування.
+CREATE TABLE IF NOT EXISTS operations (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    operation  TEXT    NOT NULL
+                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено')),
+    storage_id INTEGER,
+    client_id  INTEGER REFERENCES clients (id) ON DELETE RESTRICT,
+    cell_id    INTEGER REFERENCES cells (id)   ON DELETE RESTRICT,
+    amount     REAL    NOT NULL DEFAULT 0,
+    details    TEXT,
+    created_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_operations_storage ON operations (storage_id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
     ON storages (cell_id) WHERE status = 'Активне';
-
 CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);
 CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
 ```

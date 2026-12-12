@@ -18,6 +18,7 @@ SECONDS_IN_DAY = 24 * 60 * 60
 MIN_DAYS = 1
 MAX_DAYS = 30
 CODE_LENGTH = 6
+CANCEL_WINDOW_MINUTES = 15
 PHONE_PATTERN = re.compile(r"^\+380\d{9}$")
 
 
@@ -46,6 +47,15 @@ class StorageStatus(Enum):
 
     ACTIVE = "Активне"
     COMPLETED = "Завершене"
+
+
+class OperationType(Enum):
+    """Тип запису в історії операцій."""
+
+    PLACE = "Розміщення"
+    ISSUE = "Видача"
+    CANCEL = "Скасування"
+    REJECTED = "Відхилено"
 
 
 def to_enum(enum_cls, value):
@@ -262,10 +272,16 @@ class Storage:
         """Перевіряє код доступу (BR-04)."""
         return secrets.compare_digest(self.access_code, code.strip())
 
+    def can_be_cancelled(self, now: datetime) -> bool:
+        """Скасувати без оплати можна лише активне розміщення
+        протягом CANCEL_WINDOW_MINUTES хвилин після оформлення (BR-13)."""
+        minutes = (now - self.placed_at).total_seconds() / 60
+        return self.status is StorageStatus.ACTIVE and minutes <= CANCEL_WINDOW_MINUTES
+
     def complete(self, returned_at: datetime, total: float) -> None:
         """Завершує розміщення. Повторне завершення заборонене."""
         if self.status is StorageStatus.COMPLETED:
-            raise DomainError("Розміщення вже завершене.")
+            raise DomainError("Розміщення вже завершене, речі видано раніше.")
         self.returned_at = returned_at
         self.total_price = total
         self.status = StorageStatus.COMPLETED
@@ -277,6 +293,34 @@ class Storage:
         if self.total_price is not None:
             text += f", сплачено {self.total_price:.2f} грн"
         return text
+
+
+# --------------------------------------------------------------------------
+# Історія операцій
+# --------------------------------------------------------------------------
+
+class Operation:
+    """Запис історії: що сталося з розміщенням, коли і на яку суму."""
+
+    def __init__(self, operation: OperationType | str, storage_id: int | None,
+                 client_id: int | None, cell_id: int | None, amount: float = 0.0,
+                 details: str = "", created_at: datetime | None = None,
+                 id: int | None = None) -> None:
+        self.id = id
+        self.operation = to_enum(OperationType, operation)
+        self.storage_id = storage_id
+        self.client_id = client_id
+        self.cell_id = cell_id
+        self.amount = float(amount)
+        self.details = details
+        self.created_at = created_at or datetime.now().replace(microsecond=0)
+
+    def __str__(self) -> str:
+        receipt = f"квитанція №{self.storage_id}" if self.storage_id else "без квитанції"
+        money = f", {self.amount:.2f} грн" if self.amount else ""
+        note = f" ({self.details})" if self.details else ""
+        return (f"{self.created_at:%d.%m.%Y %H:%M} {self.operation.value}: "
+                f"{receipt}{money}{note}")
 
 
 # --------------------------------------------------------------------------
