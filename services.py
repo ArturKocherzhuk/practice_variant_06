@@ -5,10 +5,10 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
-Стан реалізації (день 7): додавання (SQL INSERT) та перегляд (SQL SELECT)
-клієнтів, комірок, тарифів і розміщень. Редагування, видалення, видача речей
-і звіти поки кидають NotImplementedYet, а меню показує повідомлення
-«Функція буде реалізована пізніше».
+Стан реалізації (день 8): CRUD через параметризовані SQL-запити
+INSERT, SELECT, UPDATE, DELETE для клієнтів, комірок, тарифів і розміщень
+з контролем зв'язків між таблицями. Пошук, видача речей і звіти поки кидають
+NotImplementedYet, а меню показує «Функція буде реалізована пізніше».
 """
 
 from __future__ import annotations
@@ -129,10 +129,38 @@ class ClientService:
         raise NotImplementedYet()
 
     def update(self, client: Client) -> None:
-        raise NotImplementedYet()
+        """Зберігає змінені ПІБ, телефон і документ клієнта (UPDATE)."""
+        client.validate()
+        if self.db.fetch_one("SELECT id FROM clients WHERE phone = ? AND id <> ?",
+                             (client.phone, client.id)):
+            raise DomainError(f"Телефон {client.phone} вже належить іншому клієнту.")
+        changed = self.db.execute(
+            "UPDATE clients SET full_name = ?, phone = ?, document = ? WHERE id = ?",
+            (client.full_name, client.phone, client.document, client.id),
+        )
+        if changed == 0:
+            raise DomainError(f"Клієнта з ID {client.id} не знайдено.")
 
     def delete(self, client_id: int) -> None:
-        raise NotImplementedYet()
+        """
+        Видаляє клієнта (DELETE). Заборонено, якщо в клієнта є активні
+        розміщення (BR-08) або історія розміщень (FK ON DELETE RESTRICT).
+        """
+        self.get(client_id)
+        counts = self.db.fetch_one(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(status = ?), 0) AS active "
+            "FROM storages WHERE client_id = ?",
+            (StorageStatus.ACTIVE.value, client_id),
+        )
+        if counts["active"]:
+            raise DomainError(
+                f"Видалення заборонене: у клієнта є активні розміщення ({counts['active']}).")
+        if counts["total"]:
+            raise DomainError(
+                "Видалення заборонене: у клієнта є історія розміщень "
+                f"({counts['total']}), її потрібно зберегти для звітів.")
+        self.db.execute("DELETE FROM clients WHERE id = ?", (client_id,))
 
 
 # --------------------------------------------------------------------------
@@ -189,13 +217,53 @@ class CellService:
         return [row_to_cell(r) for r in rows]
 
     def update(self, cell: Cell) -> None:
-        raise NotImplementedYet()
+        """
+        Зберігає змінені номер, розмір і розташування (UPDATE).
+        Зайняту комірку редагувати не можна (BR-07).
+        """
+        current = self.get(cell.id)
+        if not current.can_be_changed():
+            raise DomainError("Комірка зайнята, редагувати її неможливо.")
+        if self.db.fetch_one("SELECT id FROM cells WHERE number = ? AND id <> ?",
+                             (cell.number, cell.id)):
+            raise DomainError(f"Комірка з номером {cell.number} вже існує.")
+        self.db.execute(
+            "UPDATE cells SET number = ?, size = ?, location = ? WHERE id = ?",
+            (cell.number, cell.size.value, cell.location, cell.id),
+        )
 
-    def change_status(self, number: str, status: str) -> None:
-        raise NotImplementedYet()
+    def change_status(self, number: str, status: str) -> Cell:
+        """
+        Вільна ↔ Несправна (UC-08). Стан «Зайнята» змінюється лише під час
+        розміщення та видачі речей.
+        """
+        cell = self.get_by_number(number)
+        target = to_enum(CellStatus, status)
+        if target is CellStatus.BROKEN:
+            cell.mark_broken()
+        elif target is CellStatus.FREE:
+            cell.mark_repaired()
+        else:
+            raise DomainError("Стан «Зайнята» встановлюється автоматично під час розміщення речей.")
+        self.db.execute("UPDATE cells SET status = ? WHERE id = ?",
+                        (cell.status.value, cell.id))
+        return cell
 
     def delete(self, number: str) -> None:
-        raise NotImplementedYet()
+        """
+        Видаляє комірку (DELETE). Заборонено для зайнятої комірки (BR-07)
+        і для комірки з історією розміщень (FK ON DELETE RESTRICT).
+        """
+        cell = self.get_by_number(number)
+        if not cell.can_be_changed():
+            raise DomainError("Видалення заборонене: у комірці зберігаються речі.")
+        row = self.db.fetch_one("SELECT COUNT(*) AS total FROM storages WHERE cell_id = ?",
+                                (cell.id,))
+        if row["total"]:
+            raise DomainError(
+                f"Видалення заборонене: з коміркою пов'язано {row['total']} розміщень "
+                "в історії. Позначте її як несправну замість видалення.")
+        self.db.execute("DELETE FROM cells WHERE id = ?", (cell.id,))
 
 
 # --------------------------------------------------------------------------
@@ -224,7 +292,18 @@ class TariffService:
         return [row_to_tariff(r) for r in rows]
 
     def set_tariff(self, size: str, price_per_day: float, overdue_rate: float) -> Tariff:
-        raise NotImplementedYet()
+        """
+        Змінює тариф для розміру (UPDATE). Діє лише на нові розміщення:
+        у вже створених розміщеннях ціна зафіксована (US-04).
+        """
+        tariff = Tariff(size.strip().upper(), price_per_day, overdue_rate)
+        current = self.get(tariff.cell_size.value)
+        tariff.id = current.id
+        self.db.execute(
+            "UPDATE tariffs SET price_per_day = ?, overdue_rate = ? WHERE id = ?",
+            (tariff.price_per_day, tariff.overdue_rate, tariff.id),
+        )
+        return tariff
 
 
 # --------------------------------------------------------------------------
@@ -275,6 +354,32 @@ class StorageService:
 
     def issue(self, storage_id: int, code: str) -> Storage:
         raise NotImplementedYet()
+
+    def update_description(self, storage_id: int, description: str) -> Storage:
+        """Змінює опис речей активного розміщення (UPDATE)."""
+        storage = self.get(storage_id)
+        if storage.status is not StorageStatus.ACTIVE:
+            raise DomainError("Завершене розміщення змінювати не можна.")
+        storage.description = description.strip()
+        self.db.execute("UPDATE storages SET description = ? WHERE id = ?",
+                        (storage.description, storage.id))
+        return storage
+
+    def cancel(self, storage_id: int) -> None:
+        """
+        Скасовує помилково оформлене активне розміщення: видаляє квитанцію
+        (DELETE) і звільняє комірку (UPDATE) в одній транзакції.
+        Завершені розміщення видаляти не можна: це історія оплат.
+        """
+        storage = self.get(storage_id)
+        if storage.status is not StorageStatus.ACTIVE:
+            raise DomainError("Завершене розміщення видаляти не можна: це історія оплат.")
+        cell = self.cells.get(storage.cell_id)
+        cell.release()
+        with self.db.transaction():
+            self.db.execute("DELETE FROM storages WHERE id = ?", (storage.id,))
+            self.db.execute("UPDATE cells SET status = ? WHERE id = ?",
+                            (cell.status.value, cell.id))
 
     def get(self, storage_id: int) -> Storage:
         """Розміщення за номером квитанції (SELECT)."""

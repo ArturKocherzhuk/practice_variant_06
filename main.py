@@ -22,7 +22,7 @@ from services import (
 
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 LINE = "=" * 50
 
 
@@ -75,6 +75,44 @@ def ask_phone(prompt: str = "Телефон (+380XXXXXXXXX): ") -> str:
         if Client.is_valid_phone(value):
             return value
         print("Телефон має бути у форматі +380XXXXXXXXX, наприклад +380671234567.")
+
+
+def ask_edit(label: str, current: str) -> str:
+    """Запитує нове значення поля. Enter залишає поточне значення."""
+    value = input(f"{label} [{current or '—'}]: ").strip()
+    return value or current
+
+
+def ask_float(label: str, current: float, minimum: float | None = None,
+              minimum_exclusive: float | None = None) -> float:
+    """Запитує дійсне число. Enter залишає поточне значення."""
+    while True:
+        raw = input(f"{label} [{current:g}]: ").strip().replace(",", ".")
+        if not raw:
+            return current
+        try:
+            value = float(raw)
+        except ValueError:
+            print("Введіть число, наприклад 55 або 55.5.")
+            continue
+        if minimum_exclusive is not None and value <= minimum_exclusive:
+            print(f"Значення має бути більшим за {minimum_exclusive:g}.")
+            continue
+        if minimum is not None and value < minimum:
+            print(f"Значення не може бути меншим за {minimum:g}.")
+            continue
+        return value
+
+
+def confirm(question: str) -> bool:
+    """Підтвердження дії: так / ні."""
+    while True:
+        answer = input(f"{question} (так/ні): ").strip().lower()
+        if answer in ("так", "т", "yes", "y"):
+            return True
+        if answer in ("ні", "н", "no", "n", ""):
+            return False
+        print("Введіть «так» або «ні».")
 
 
 def ask_size(prompt: str = "Розмір комірки (S, M, L): ") -> str:
@@ -133,14 +171,14 @@ class ConsoleApp:
         # ключ пункту -> (назва пункту, обробник)
         self.menu: dict[str, tuple[str, Callable[[], None]]] = {
             "1": ("Зареєструвати клієнта", self.register_client),
-            "2": ("Переглянути та знайти клієнтів", self.find_clients),
+            "2": ("Клієнти: перегляд, редагування, видалення", self.find_clients),
             "3": ("Керувати комірками", self.manage_cells),
             "4": ("Змінити стан комірки", self.change_cell_status),
-            "5": ("Керувати тарифами", self.manage_tariffs),
+            "5": ("Тарифи: перегляд і зміна", self.manage_tariffs),
             "6": ("Розмістити речі", self.place_items),
             "7": ("Видати речі", self.issue_items),
             "8": ("Переглянути вільні комірки", self.show_free_cells),
-            "9": ("Переглянути розміщення", self.show_storages),
+            "9": ("Розміщення: перегляд, зміна, скасування", self.show_storages),
             "10": ("Звіти", self.show_reports),
         }
 
@@ -241,6 +279,8 @@ class ConsoleApp:
         choose("Перегляд клієнтів:", {
             "1": ("Усі клієнти", lambda: self.print_clients(self.clients.list_all())),
             "2": ("Клієнт за ID", self.show_client_by_id),
+            "3": ("Редагувати клієнта", self.edit_client),
+            "4": ("Видалити клієнта", self.delete_client),
         })
 
     def show_client_by_id(self) -> None:
@@ -249,6 +289,31 @@ class ConsoleApp:
         self.print_storages(self.storages.list_with_details(client_id=client.id),
                             "У клієнта ще немає розміщень.")
 
+    def edit_client(self) -> None:
+        client = self.clients.get(ask_int("ID клієнта для редагування: ", 1))
+        print(f"Поточні дані: {client}")
+        print("Введіть нові значення (Enter — залишити поточне).")
+        full_name = ask_edit("ПІБ", client.full_name)
+        while True:
+            phone = ask_edit("Телефон", client.phone)
+            if Client.is_valid_phone(phone):
+                break
+            print("Телефон має бути у форматі +380XXXXXXXXX.")
+        document = ask_edit("Документ", client.document)
+        client.update(full_name, phone, document)
+        self.clients.update(client)
+        print("Дані клієнта збережено:")
+        print(self.clients.get(client.id))
+
+    def delete_client(self) -> None:
+        client = self.clients.get(ask_int("ID клієнта для видалення: ", 1))
+        print(f"Буде видалено: {client}")
+        if not confirm("Підтверджуєте видалення?"):
+            print("Видалення скасовано.")
+            return
+        self.clients.delete(client.id)
+        print(f"Клієнта з ID {client.id} видалено.")
+
     # ---------- 3–5. Комірки й тарифи ----------
 
     def manage_cells(self) -> None:
@@ -256,6 +321,8 @@ class ConsoleApp:
             "1": ("Додати комірку", self.add_cell),
             "2": ("Усі комірки", lambda: self.print_cells(self.cells.list_all())),
             "3": ("Комірка за номером", self.show_cell_by_number),
+            "4": ("Редагувати комірку", self.edit_cell),
+            "5": ("Видалити комірку", self.delete_cell),
         })
 
     def add_cell(self) -> None:
@@ -269,8 +336,50 @@ class ConsoleApp:
     def show_cell_by_number(self) -> None:
         print(self.cells.get_by_number(ask_text("Номер комірки: ")))
 
+    def find_cell(self, prompt: str) -> Cell:
+        """Знаходить комірку за ID (число) або за номером (наприклад, A-01)."""
+        key = ask_text(prompt)
+        return self.cells.get(int(key)) if key.isdigit() else self.cells.get_by_number(key)
+
+    def edit_cell(self) -> None:
+        cell = self.find_cell("ID або номер комірки для редагування: ")
+        print(f"Поточні дані: {cell}")
+        if not cell.can_be_changed():
+            print("Комірка зайнята, редагувати її неможливо.")
+            return
+        print("Введіть нові значення (Enter — залишити поточне).")
+        number = ask_edit("Номер", cell.number)
+        size = ask_edit("Розмір (S, M, L)", cell.size.value).upper()
+        location = ask_edit("Розташування", cell.location)
+        updated = Cell(number, size, cell.status, location, id=cell.id)
+        self.cells.update(updated)
+        print("Дані комірки збережено:")
+        print(self.cells.get(cell.id))
+
+    def delete_cell(self) -> None:
+        cell = self.find_cell("ID або номер комірки для видалення: ")
+        print(f"Буде видалено: {cell}")
+        if not confirm("Підтверджуєте видалення?"):
+            print("Видалення скасовано.")
+            return
+        self.cells.delete(cell.number)
+        print(f"Комірку {cell.number} видалено.")
+
     def change_cell_status(self) -> None:
-        self.cells.change_status("", "")
+        cell = self.find_cell("ID або номер комірки: ")
+        print(f"Поточний стан: {cell}")
+        if cell.status.value == "Вільна":
+            target, question = "Несправна", "Позначити комірку як несправну?"
+        elif cell.status.value == "Несправна":
+            target, question = "Вільна", "Повернути комірку в роботу (Вільна)?"
+        else:
+            print("У комірці зберігаються речі, змінити стан неможливо.")
+            return
+        if not confirm(question):
+            print("Зміну стану скасовано.")
+            return
+        cell = self.cells.change_status(cell.number, target)
+        print(f"Стан комірки {cell.number} змінено на «{cell.status.value}».")
 
     def manage_tariffs(self) -> None:
         tariffs = self.tariffs.list_all()
@@ -280,7 +389,15 @@ class ConsoleApp:
         print_table(("ID", "Розмір", "Ціна за добу, грн", "Коефіцієнт прострочення"),
                     [(t.id, t.cell_size.value, f"{t.price_per_day:.2f}", f"{t.overdue_rate:g}")
                      for t in tariffs])
-        print("Зміна тарифів буде реалізована пізніше.")
+        if not confirm("Змінити тариф?"):
+            return
+        size = ask_size()
+        current = self.tariffs.get(size)
+        price = ask_float("Ціна за добу, грн", current.price_per_day, minimum_exclusive=0)
+        rate = ask_float("Коефіцієнт прострочення", current.overdue_rate, minimum=1)
+        tariff = self.tariffs.set_tariff(size, price, rate)
+        print(f"Тариф збережено: {tariff}")
+        print("Новий тариф діє для нових розміщень; ціна в уже оформлених квитанціях не змінюється.")
 
     # ---------- 6–9. Розміщення ----------
 
@@ -318,6 +435,8 @@ class ConsoleApp:
             "2": ("Лише активні", lambda: self.print_storages(
                 self.storages.list_with_details(status="Активне"), "Активних розміщень немає.")),
             "3": ("Розміщення за номером квитанції", self.show_storage_by_id),
+            "4": ("Змінити опис речей", self.edit_storage),
+            "5": ("Скасувати помилкове розміщення", self.cancel_storage),
         })
 
     def show_storage_by_id(self) -> None:
@@ -331,6 +450,26 @@ class ConsoleApp:
         print(f"  Тариф:     {storage.price_per_day:.2f} грн/доба, прострочення ×{storage.overdue_rate:g}")
         if storage.description:
             print(f"  Речі:      {storage.description}")
+
+    def edit_storage(self) -> None:
+        storage = self.storages.get(ask_int("Номер квитанції: ", 1))
+        print(f"Поточний опис: {storage.description or '—'}")
+        description = ask_text("Новий опис речей: ", required=False)
+        storage = self.storages.update_description(storage.id, description)
+        print(f"Опис збережено: {storage.description or '—'}")
+
+    def cancel_storage(self) -> None:
+        storage = self.storages.get(ask_int("Номер квитанції для скасування: ", 1))
+        cell = self.cells.get(storage.cell_id)
+        print(f"Квитанція №{storage.id}, комірка {cell.number}, {storage.status.value}")
+        if storage.status.value != "Активне":
+            print("Завершене розміщення видаляти не можна: це історія оплат.")
+            return
+        if not confirm("Видалити квитанцію і звільнити комірку?"):
+            print("Скасування відмінено.")
+            return
+        self.storages.cancel(storage.id)
+        print(f"Квитанцію №{storage.id} видалено, комірка {cell.number} знову вільна.")
 
     # ---------- 10. Звіти ----------
 
