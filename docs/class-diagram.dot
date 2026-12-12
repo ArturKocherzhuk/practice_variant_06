@@ -49,7 +49,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Storage</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_overdue(now: datetime): bool<BR/>+ check_code(code: str): bool<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ generate_code(): str  «static»</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_overdue(now: datetime): bool<BR/>+ check_code(code: str): bool<BR/>+ calculate_price(now: datetime): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     // ---------- Сервіси та доступ до даних ----------

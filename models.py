@@ -1,15 +1,28 @@
 """
 Класи предметної області системи управління камерою схову.
 
-На цьому етапі (день 5) створено каркас: переліки та класи з атрибутами.
-Методи класів буде реалізовано на етапі розробки (день 6).
+Модуль містить лише предметну логіку: класи не знають про базу даних.
+Збереження об'єктів у SQLite виконують сервіси (services.py) через
+клас Database (database.py).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+import re
+import secrets
 from datetime import date, datetime
 from enum import Enum
+
+SECONDS_IN_DAY = 24 * 60 * 60
+MIN_DAYS = 1
+MAX_DAYS = 30
+CODE_LENGTH = 6
+PHONE_PATTERN = re.compile(r"^\+380\d{9}$")
+
+
+class DomainError(ValueError):
+    """Порушення правил предметної області (некоректні дані або дія)."""
 
 
 class CellSize(Enum):
@@ -35,51 +48,288 @@ class StorageStatus(Enum):
     COMPLETED = "Завершене"
 
 
-@dataclass
+def _to_enum(enum_cls, value):
+    """Перетворює рядок на значення переліку або кидає DomainError."""
+    if isinstance(value, enum_cls):
+        return value
+    for item in enum_cls:
+        if value in (item.value, item.name):
+            return item
+    allowed = ", ".join(item.value for item in enum_cls)
+    raise DomainError(f"Недопустиме значення «{value}». Допустимі: {allowed}.")
+
+
+# --------------------------------------------------------------------------
+# Клієнт
+# --------------------------------------------------------------------------
+
 class Client:
     """Клієнт, який здає речі на зберігання."""
 
-    id: int | None
-    full_name: str
-    phone: str
-    document: str = ""
-    registered_at: date | None = None
+    def __init__(self, full_name: str, phone: str, document: str = "",
+                 registered_at: date | None = None, id: int | None = None) -> None:
+        self.id = id
+        self.full_name = full_name.strip()
+        self.phone = phone.strip()
+        self.document = document.strip()
+        self.registered_at = registered_at or date.today()
+        self.validate()
+
+    @staticmethod
+    def is_valid_phone(phone: str) -> bool:
+        """Перевіряє формат телефону +380XXXXXXXXX."""
+        return bool(PHONE_PATTERN.match(phone))
+
+    def validate(self) -> None:
+        """Перевіряє ПІБ і телефон (BR-09 перевіряється на рівні БД)."""
+        if not self.full_name:
+            raise DomainError("ПІБ клієнта не може бути порожнім.")
+        if not self.is_valid_phone(self.phone):
+            raise DomainError("Телефон має бути у форматі +380XXXXXXXXX.")
+
+    def update(self, full_name: str, phone: str, document: str) -> None:
+        """Змінює дані клієнта. Якщо дані некоректні, об'єкт не змінюється."""
+        old = (self.full_name, self.phone, self.document)
+        self.full_name, self.phone, self.document = (
+            full_name.strip(), phone.strip(), document.strip())
+        try:
+            self.validate()
+        except DomainError:
+            self.full_name, self.phone, self.document = old
+            raise
+
+    def __str__(self) -> str:
+        doc = f", документ: {self.document}" if self.document else ""
+        return f"[{self.id}] {self.full_name}, тел. {self.phone}{doc}"
 
 
-@dataclass
+# --------------------------------------------------------------------------
+# Комірка
+# --------------------------------------------------------------------------
+
 class Cell:
     """Комірка камери схову."""
 
-    id: int | None
-    number: str
-    size: CellSize
-    status: CellStatus = CellStatus.FREE
-    location: str = ""
+    def __init__(self, number: str, size: CellSize | str,
+                 status: CellStatus | str = CellStatus.FREE,
+                 location: str = "", id: int | None = None) -> None:
+        self.id = id
+        self.number = number.strip().upper()
+        if not self.number:
+            raise DomainError("Номер комірки не може бути порожнім.")
+        self.size = _to_enum(CellSize, size)
+        self.status = _to_enum(CellStatus, status)
+        self.location = location.strip()
+
+    def is_free(self) -> bool:
+        """Чи можна розмістити речі в комірці (BR-01)."""
+        return self.status is CellStatus.FREE
+
+    def occupy(self) -> None:
+        """Вільна → Зайнята (BR-01, BR-03)."""
+        if not self.is_free():
+            raise DomainError(f"Комірка {self.number} недоступна: {self.status.value}.")
+        self.status = CellStatus.OCCUPIED
+
+    def release(self) -> None:
+        """Зайнята → Вільна після видачі речей (BR-03)."""
+        if self.status is not CellStatus.OCCUPIED:
+            raise DomainError(f"Комірка {self.number} не зайнята.")
+        self.status = CellStatus.FREE
+
+    def mark_broken(self) -> None:
+        """Вільна → Несправна. Зайняту комірку змінювати не можна (BR-07)."""
+        if self.status is CellStatus.OCCUPIED:
+            raise DomainError("У комірці зберігаються речі, змінити стан неможливо.")
+        if self.status is CellStatus.BROKEN:
+            raise DomainError(f"Комірка {self.number} вже несправна.")
+        self.status = CellStatus.BROKEN
+
+    def mark_repaired(self) -> None:
+        """Несправна → Вільна."""
+        if self.status is not CellStatus.BROKEN:
+            raise DomainError(f"Комірка {self.number} не є несправною.")
+        self.status = CellStatus.FREE
+
+    def can_be_changed(self) -> bool:
+        """Чи можна редагувати або видаляти комірку (BR-07)."""
+        return self.status is not CellStatus.OCCUPIED
+
+    def __str__(self) -> str:
+        place = f", {self.location}" if self.location else ""
+        return f"Комірка {self.number} (розмір {self.size.value}{place}): {self.status.value}"
 
 
-@dataclass
+# --------------------------------------------------------------------------
+# Тариф
+# --------------------------------------------------------------------------
+
 class Tariff:
     """Тариф зберігання для певного розміру комірки."""
 
-    id: int | None
-    cell_size: CellSize
-    price_per_day: float
-    overdue_rate: float = 1.5
+    def __init__(self, cell_size: CellSize | str, price_per_day: float,
+                 overdue_rate: float = 1.5, id: int | None = None) -> None:
+        self.id = id
+        self.cell_size = _to_enum(CellSize, cell_size)
+        self.price_per_day = float(price_per_day)
+        self.overdue_rate = float(overdue_rate)
+        self.validate()
+
+    def validate(self) -> None:
+        """Ціна за добу > 0, коефіцієнт прострочення ≥ 1 (BR-10)."""
+        if self.price_per_day <= 0:
+            raise DomainError("Ціна за добу має бути більшою за 0.")
+        if self.overdue_rate < 1:
+            raise DomainError("Коефіцієнт прострочення не може бути меншим за 1.")
+
+    def calculate(self, planned_days: int, actual_days: int) -> float:
+        """Вартість зберігання за формулою BR-05."""
+        return calculate_price(self.price_per_day, self.overdue_rate,
+                               planned_days, actual_days)
+
+    def __str__(self) -> str:
+        return (f"Розмір {self.cell_size.value}: {self.price_per_day:.2f} грн/доба, "
+                f"прострочення ×{self.overdue_rate:g}")
 
 
-@dataclass
+def calculate_price(price_per_day: float, overdue_rate: float,
+                    planned_days: int, actual_days: int) -> float:
+    """
+    Вартість = ціна × min(фактичні, оплачені) +
+               ціна × коефіцієнт × доби понад оплачений термін.
+    Мінімальна оплата становить 1 добу.
+    """
+    actual_days = max(MIN_DAYS, actual_days)
+    regular = min(actual_days, planned_days)
+    overdue = max(0, actual_days - planned_days)
+    return round(price_per_day * regular + price_per_day * overdue_rate * overdue, 2)
+
+
+# --------------------------------------------------------------------------
+# Розміщення
+# --------------------------------------------------------------------------
+
 class Storage:
     """Розміщення речей у комірці (квитанція)."""
 
-    id: int | None
-    client_id: int
-    cell_id: int
-    access_code: str
-    placed_at: datetime
-    planned_days: int
-    price_per_day: float
-    overdue_rate: float
-    description: str = ""
-    returned_at: datetime | None = None
-    total_price: float | None = None
-    status: StorageStatus = StorageStatus.ACTIVE
+    def __init__(self, client_id: int, cell_id: int, planned_days: int,
+                 price_per_day: float, overdue_rate: float,
+                 access_code: str | None = None, description: str = "",
+                 placed_at: datetime | None = None,
+                 returned_at: datetime | None = None,
+                 total_price: float | None = None,
+                 status: StorageStatus | str = StorageStatus.ACTIVE,
+                 id: int | None = None) -> None:
+        if not MIN_DAYS <= planned_days <= MAX_DAYS:
+            raise DomainError(f"Термін зберігання має бути від {MIN_DAYS} до {MAX_DAYS} діб.")
+        self.id = id
+        self.client_id = client_id
+        self.cell_id = cell_id
+        self.access_code = access_code or self.generate_code()
+        self.description = description.strip()
+        self.placed_at = placed_at or datetime.now().replace(microsecond=0)
+        self.planned_days = planned_days
+        self.price_per_day = float(price_per_day)
+        self.overdue_rate = float(overdue_rate)
+        self.returned_at = returned_at
+        self.total_price = total_price
+        self.status = _to_enum(StorageStatus, status)
+
+    @staticmethod
+    def generate_code() -> str:
+        """Випадковий 6-значний код доступу."""
+        return "".join(str(secrets.randbelow(10)) for _ in range(CODE_LENGTH))
+
+    def actual_days(self, now: datetime) -> int:
+        """Фактична кількість діб: неповна доба = повна, мінімум 1 (BR-05)."""
+        seconds = (now - self.placed_at).total_seconds()
+        return max(MIN_DAYS, math.ceil(seconds / SECONDS_IN_DAY))
+
+    def overdue_days(self, now: datetime) -> int:
+        """Кількість діб понад оплачений термін."""
+        return max(0, self.actual_days(now) - self.planned_days)
+
+    def is_overdue(self, now: datetime) -> bool:
+        """Активне розміщення, у якого минув оплачений термін (BR-11)."""
+        return self.status is StorageStatus.ACTIVE and self.overdue_days(now) > 0
+
+    def calculate_price(self, now: datetime) -> float:
+        """Вартість на момент now за ціною, зафіксованою під час розміщення."""
+        return calculate_price(self.price_per_day, self.overdue_rate,
+                               self.planned_days, self.actual_days(now))
+
+    def check_code(self, code: str) -> bool:
+        """Перевіряє код доступу (BR-04)."""
+        return secrets.compare_digest(self.access_code, code.strip())
+
+    def complete(self, returned_at: datetime, total: float) -> None:
+        """Завершує розміщення. Повторне завершення заборонене."""
+        if self.status is StorageStatus.COMPLETED:
+            raise DomainError("Розміщення вже завершене.")
+        self.returned_at = returned_at
+        self.total_price = total
+        self.status = StorageStatus.COMPLETED
+
+    def __str__(self) -> str:
+        text = (f"Квитанція №{self.id}: клієнт {self.client_id}, комірка {self.cell_id}, "
+                f"з {self.placed_at:%d.%m.%Y %H:%M}, оплачено діб: {self.planned_days} — "
+                f"{self.status.value}")
+        if self.total_price is not None:
+            text += f", сплачено {self.total_price:.2f} грн"
+        return text
+
+
+# --------------------------------------------------------------------------
+# Приклади створення об'єктів і виклику методів
+# --------------------------------------------------------------------------
+
+def demo() -> None:
+    """Створює приклади об'єктів і показує роботу їхніх методів."""
+    from datetime import timedelta
+
+    print("=== Клієнт ===")
+    client = Client("Петренко Олена Іванівна", "+380671234567", "ID-картка 001234567", id=1)
+    print(client)
+    try:
+        Client("Іван", "0671234567")
+    except DomainError as error:
+        print("Помилка, як і очікувалось:", error)
+
+    print("\n=== Тариф ===")
+    tariff = Tariff(CellSize.M, 60, 1.5, id=2)
+    print(tariff)
+    print("Вартість 3 діб з 3 оплачених:", tariff.calculate(3, 3), "грн")
+    print("Вартість 5 діб з 3 оплачених:", tariff.calculate(3, 5), "грн")
+
+    print("\n=== Комірка ===")
+    cell = Cell("a-01", "M", location="Ряд A", id=1)
+    print(cell, "| вільна:", cell.is_free())
+    cell.occupy()
+    print(cell, "| можна змінювати:", cell.can_be_changed())
+    try:
+        cell.mark_broken()
+    except DomainError as error:
+        print("Помилка, як і очікувалось:", error)
+
+    print("\n=== Розміщення ===")
+    placed = datetime.now().replace(microsecond=0) - timedelta(days=4, hours=2)
+    storage = Storage(client.id, cell.id, planned_days=3,
+                      price_per_day=tariff.price_per_day,
+                      overdue_rate=tariff.overdue_rate,
+                      description="Валіза синя", placed_at=placed, id=1)
+    now = datetime.now()
+    print(storage)
+    print("Код доступу:", storage.access_code)
+    print("Фактично діб:", storage.actual_days(now),
+          "| прострочено діб:", storage.overdue_days(now),
+          "| прострочене:", storage.is_overdue(now))
+    print("Неправильний код підходить:", storage.check_code("000000x"))
+    total = storage.calculate_price(now)
+    storage.complete(now, total)
+    cell.release()
+    print(storage)
+    print(cell)
+
+
+if __name__ == "__main__":
+    demo()

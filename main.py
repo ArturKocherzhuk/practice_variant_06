@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+from database import Database, DatabaseError
+from models import DomainError
 from services import (
     CellService,
     ClientService,
@@ -20,7 +22,7 @@ from services import (
 
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 LINE = "=" * 50
 
 
@@ -38,12 +40,13 @@ class ConsoleApp:
 
     EXIT_KEY = "0"
 
-    def __init__(self) -> None:
-        self.clients = ClientService()
-        self.cells = CellService()
-        self.tariffs = TariffService()
-        self.storages = StorageService()
-        self.reports = ReportService()
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self.clients = ClientService(db)
+        self.cells = CellService(db)
+        self.tariffs = TariffService(db)
+        self.storages = StorageService(db, self.cells, self.tariffs)
+        self.reports = ReportService(db)
 
         # ключ пункту -> (назва пункту, обробник)
         self.menu: dict[str, tuple[str, Callable[[], None]]] = {
@@ -99,6 +102,8 @@ class ConsoleApp:
                 action()
             except NotImplementedError as error:
                 print(error)
+            except (DomainError, DatabaseError) as error:
+                print(f"Помилка: {error}")
             except KeyboardInterrupt:
                 print("\nОперацію скасовано.")
 
@@ -140,8 +145,13 @@ class ConsoleApp:
 
 
 def main() -> None:
-    """Точка входу в програму."""
-    ConsoleApp().run()
+    """Точка входу: відкриває БД, запускає меню і закриває БД."""
+    try:
+        with Database() as db:
+            db.init_schema()
+            ConsoleApp(db).run()
+    except DatabaseError as error:
+        print(f"Помилка: {error}")
 
 
 if __name__ == "__main__":

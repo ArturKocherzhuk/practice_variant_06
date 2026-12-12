@@ -1,0 +1,177 @@
+"""
+Доступ до бази даних SQLite.
+
+Клас Database відповідає лише за підключення, створення схеми та виконання
+параметризованих SQL-запитів. Бізнес-правила реалізовано в models.py,
+перетворення рядків БД на об'єкти виконують сервіси (services.py).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+DEFAULT_DB_PATH = Path(__file__).with_name("luggage_storage.db")
+
+# Тарифи, які додаються під час першого створення бази: розмір, ціна, коефіцієнт.
+DEFAULT_TARIFFS = (
+    ("S", 40.0, 1.5),
+    ("M", 60.0, 1.5),
+    ("L", 90.0, 1.5),
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tariffs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    cell_size     TEXT    NOT NULL UNIQUE CHECK (cell_size IN ('S', 'M', 'L')),
+    price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
+    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1)
+);
+
+CREATE TABLE IF NOT EXISTS cells (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    number   TEXT    NOT NULL UNIQUE,
+    size     TEXT    NOT NULL REFERENCES tariffs (cell_size)
+                     ON UPDATE CASCADE ON DELETE RESTRICT,
+    status   TEXT    NOT NULL DEFAULT 'Вільна'
+                     CHECK (status IN ('Вільна', 'Зайнята', 'Несправна')),
+    location TEXT
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name     TEXT    NOT NULL CHECK (length(trim(full_name)) > 0),
+    phone         TEXT    NOT NULL UNIQUE,
+    document      TEXT,
+    registered_at TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS storages (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id     INTEGER NOT NULL REFERENCES clients (id) ON DELETE RESTRICT,
+    cell_id       INTEGER NOT NULL REFERENCES cells (id)   ON DELETE RESTRICT,
+    access_code   TEXT    NOT NULL,
+    description   TEXT,
+    placed_at     TEXT    NOT NULL,
+    planned_days  INTEGER NOT NULL CHECK (planned_days BETWEEN 1 AND 30),
+    price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
+    overdue_rate  REAL    NOT NULL CHECK (overdue_rate >= 1),
+    returned_at   TEXT,
+    total_price   REAL,
+    status        TEXT    NOT NULL DEFAULT 'Активне'
+                          CHECK (status IN ('Активне', 'Завершене'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
+    ON storages (cell_id) WHERE status = 'Активне';
+CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);
+CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
+"""
+
+
+class DatabaseError(Exception):
+    """Помилка роботи з базою даних, зрозуміла для користувача."""
+
+
+class Database:
+    """Підключення до SQLite та виконання запитів."""
+
+    def __init__(self, path: str | Path = DEFAULT_DB_PATH) -> None:
+        self.path = str(path)
+        self.connection: sqlite3.Connection | None = None
+
+    # ---------- підключення ----------
+
+    def connect(self) -> None:
+        """Відкриває підключення і вмикає перевірку зовнішніх ключів."""
+        if self.connection is not None:
+            return
+        try:
+            self.connection = sqlite3.connect(self.path)
+        except sqlite3.Error as error:
+            raise DatabaseError(f"Не вдалося відкрити базу даних: {error}") from error
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA foreign_keys = ON")
+
+    def close(self) -> None:
+        """Закриває підключення."""
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def __enter__(self) -> "Database":
+        self.connect()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    # ---------- схема ----------
+
+    def init_schema(self) -> None:
+        """Створює таблиці (якщо їх немає) і стандартні тарифи."""
+        conn = self._conn()
+        try:
+            conn.executescript(SCHEMA)
+            conn.executemany(
+                "INSERT OR IGNORE INTO tariffs (cell_size, price_per_day, overdue_rate) "
+                "VALUES (?, ?, ?)",
+                DEFAULT_TARIFFS,
+            )
+            conn.commit()
+        except sqlite3.Error as error:
+            conn.rollback()
+            raise DatabaseError(f"Не вдалося створити структуру бази даних: {error}") from error
+
+    # ---------- запити ----------
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        """
+        Виконує INSERT/UPDATE/DELETE і фіксує зміни.
+        Повертає id нового рядка (для INSERT) або кількість змінених рядків.
+        """
+        conn = self._conn()
+        try:
+            cursor = conn.execute(sql, params)
+            conn.commit()
+        except sqlite3.IntegrityError as error:
+            conn.rollback()
+            raise DatabaseError(self._integrity_message(error)) from error
+        except sqlite3.Error as error:
+            conn.rollback()
+            raise DatabaseError(f"Помилка бази даних: {error}") from error
+        if sql.lstrip().upper().startswith("INSERT"):
+            return cursor.lastrowid
+        return cursor.rowcount
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
+        """Повертає один рядок або None."""
+        try:
+            return self._conn().execute(sql, params).fetchone()
+        except sqlite3.Error as error:
+            raise DatabaseError(f"Помилка бази даних: {error}") from error
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+        """Повертає всі рядки результату."""
+        try:
+            return self._conn().execute(sql, params).fetchall()
+        except sqlite3.Error as error:
+            raise DatabaseError(f"Помилка бази даних: {error}") from error
+
+    # ---------- допоміжне ----------
+
+    def _conn(self) -> sqlite3.Connection:
+        if self.connection is None:
+            self.connect()
+        return self.connection
+
+    @staticmethod
+    def _integrity_message(error: sqlite3.IntegrityError) -> str:
+        text = str(error)
+        if "UNIQUE" in text:
+            return "Запис з такими даними вже існує."
+        if "FOREIGN KEY" in text:
+            return "Операцію заборонено: є пов'язані записи."
+        if "CHECK" in text:
+            return "Дані не відповідають обмеженням бази даних."
+        return f"Порушено цілісність даних: {text}"
