@@ -5,7 +5,10 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
-Стан реалізації (день 10): CRUD через параметризовані SQL-запити
+Стан реалізації (день 11): стани комірок і розміщень із перевіркою
+переходів за таблицями CELL_TRANSITIONS і STORAGE_TRANSITIONS (models.py),
+стан зберігається в SQLite; автоматичний перехід «Активне → Прострочене».
+Раніше (день 10): CRUD через параметризовані SQL-запити
 INSERT, SELECT, UPDATE, DELETE з контролем зв'язків між таблицями; повний
 життєвий цикл бізнес-процесу: розміщення → видача з розрахунком або
 скасування за правилами; історія операцій у таблиці operations; пов'язані
@@ -30,6 +33,7 @@ from models import (
     CANCEL_WINDOW_MINUTES,
     MAX_DAYS,
     MIN_DAYS,
+    OPEN_STORAGE_STATUSES,
     Operation,
     OperationType,
     StorageStatus,
@@ -41,6 +45,8 @@ from models import (
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 DATE_FORMAT = "%Y-%m-%d"
 SIZE_ORDER = ("S", "M", "L")
+OPEN_STATUS_VALUES = tuple(status.value for status in OPEN_STORAGE_STATUSES)
+OPEN_STATUS_SQL = "('Активне', 'Прострочене')"
 
 
 class NotImplementedYet(NotImplementedError):
@@ -209,13 +215,13 @@ class ClientService:
         self.get(client_id)
         counts = self.db.fetch_one(
             "SELECT COUNT(*) AS total, "
-            "COALESCE(SUM(status = ?), 0) AS active "
+            f"COALESCE(SUM(status IN {OPEN_STATUS_SQL}), 0) AS active "
             "FROM storages WHERE client_id = ?",
-            (StorageStatus.ACTIVE.value, client_id),
+            (client_id,),
         )
         if counts["active"]:
             raise DomainError(
-                f"Видалення заборонене: у клієнта є активні розміщення ({counts['active']}).")
+                f"Видалення заборонене: у клієнта є незавершені розміщення ({counts['active']}).")
         if counts["total"]:
             raise DomainError(
                 "Видалення заборонене: у клієнта є історія розміщень "
@@ -499,6 +505,7 @@ class StorageService:
         про відхилену спробу.
         """
         now = now or now_seconds()
+        self.refresh_overdue(now)
         row = self.db.fetch_one(
             "SELECT s.*, c.full_name AS client_name, k.number AS cell_number "
             "FROM storages s JOIN clients c ON c.id = s.client_id "
@@ -512,6 +519,11 @@ class StorageService:
             raise DomainError(
                 f"Розміщення вже завершене: речі видано "
                 f"{storage.returned_at:%d.%m.%Y %H:%M}, сплачено {storage.total_price:.2f} грн.")
+        if storage.status is StorageStatus.CANCELLED:
+            self._reject(storage.id, storage.client_id, storage.cell_id,
+                         "розміщення скасоване")
+            raise DomainError(f"Розміщення №{storage.id} скасоване "
+                              f"{storage.returned_at:%d.%m.%Y %H:%M}, видача неможлива.")
         if not storage.check_code(code):
             self._reject(storage.id, storage.client_id, storage.cell_id, "невірний код доступу")
             raise DomainError("Невірний номер квитанції або код доступу.")
@@ -532,15 +544,16 @@ class StorageService:
         now = now or now_seconds()
         quote = self.check_issue(storage_id, code, now)
         storage = quote.storage
+        previous_status = storage.status
         cell = self.cells.get(storage.cell_id)
         storage.complete(now, quote.total)
         cell.release()
         with self.db.transaction():
             changed = self.db.execute(
                 "UPDATE storages SET returned_at = ?, total_price = ?, status = ? "
-                "WHERE id = ? AND status = ?",
+                f"WHERE id = ? AND status IN {OPEN_STATUS_SQL}",
                 (format_datetime(storage.returned_at), storage.total_price,
-                 storage.status.value, storage.id, StorageStatus.ACTIVE.value),
+                 storage.status.value, storage.id),
             )
             if changed != 1:
                 raise DomainError("Розміщення вже завершене іншою операцією.")
@@ -550,7 +563,7 @@ class StorageService:
             )
             if changed != 1:
                 raise DomainError(f"Комірка {cell.number} має неочікуваний стан.")
-            details = f"діб: {quote.actual_days}"
+            details = f"{previous_status.value} → {storage.status.value}, діб: {quote.actual_days}"
             if quote.overdue_days:
                 details += f", прострочено діб: {quote.overdue_days}"
             self.history.log(Operation(OperationType.ISSUE, storage.id, storage.client_id,
@@ -566,8 +579,8 @@ class StorageService:
     def update_description(self, storage_id: int, description: str) -> Storage:
         """Змінює опис речей активного розміщення (UPDATE)."""
         storage = self.get(storage_id)
-        if storage.status is not StorageStatus.ACTIVE:
-            raise DomainError("Завершене розміщення змінювати не можна.")
+        if not storage.is_open:
+            raise DomainError(f"Розміщення в стані «{storage.status.value}» змінювати не можна.")
         storage.description = description.strip()
         self.db.execute("UPDATE storages SET description = ? WHERE id = ?",
                         (storage.description, storage.id))
@@ -575,29 +588,56 @@ class StorageService:
 
     def cancel(self, storage_id: int, now: datetime | None = None) -> None:
         """
-        Скасовує помилково оформлене розміщення без оплати (BR-13): лише активне
-        і лише протягом CANCEL_WINDOW_MINUTES хвилин після оформлення.
-        В одній транзакції видаляє квитанцію (DELETE), звільняє комірку (UPDATE)
-        і записує скасування в історію (INSERT INTO operations).
+        Скасовує помилково оформлене розміщення без оплати: перехід
+        «Активне → Скасоване» (BR-13, лише протягом CANCEL_WINDOW_MINUTES хв).
+        В одній транзакції зберігає новий стан розміщення (UPDATE storages),
+        звільняє комірку (UPDATE cells) і записує скасування в історію.
+        Квитанція не видаляється: її стан «Скасоване» видно в історії.
         """
         now = now or now_seconds()
+        self.refresh_overdue(now)
         storage = self.get(storage_id)
-        if storage.status is not StorageStatus.ACTIVE:
-            raise DomainError("Завершене розміщення скасувати не можна: це історія оплат.")
-        if not storage.can_be_cancelled(now):
-            raise DomainError(
-                f"Скасування можливе лише протягом {CANCEL_WINDOW_MINUTES} хв після "
-                "оформлення. Оформіть видачу речей з оплатою (меню 7).")
+        storage.cancel(now)                      # перевірка переходу і правила 15 хв
         cell = self.cells.get(storage.cell_id)
         cell.release()
         with self.db.transaction():
-            self.db.execute("DELETE FROM storages WHERE id = ? AND status = ?",
-                            (storage.id, StorageStatus.ACTIVE.value))
+            changed = self.db.execute(
+                "UPDATE storages SET status = ?, returned_at = ?, total_price = ? "
+                "WHERE id = ? AND status = ?",
+                (storage.status.value, format_datetime(storage.returned_at),
+                 storage.total_price, storage.id, StorageStatus.ACTIVE.value))
+            if changed != 1:
+                raise DomainError("Стан розміщення вже змінено іншою операцією.")
             self.db.execute("UPDATE cells SET status = ? WHERE id = ?",
                             (cell.status.value, cell.id))
             self.history.log(Operation(OperationType.CANCEL, storage.id, storage.client_id,
-                                       cell.id, 0, f"комірка {cell.number}, без оплати",
+                                       cell.id, 0, f"Активне → Скасоване, комірка {cell.number}",
                                        created_at=now))
+
+    def refresh_overdue(self, now: datetime | None = None) -> int:
+        """
+        Автоматичний перехід «Активне → Прострочене» (BR-11) для всіх розміщень,
+        у яких минув оплачений термін. Новий стан зберігається в SQLite і
+        записується в історію. Повертає кількість змінених розміщень.
+        """
+        now = now or now_seconds()
+        rows = self.db.fetch_all("SELECT * FROM storages WHERE status = ?",
+                                 (StorageStatus.ACTIVE.value,))
+        overdue = [row_to_storage(r) for r in rows]
+        overdue = [item for item in overdue if item.overdue_days(now) > 0]
+        if not overdue:
+            return 0
+        with self.db.transaction():
+            for storage in overdue:
+                storage.mark_overdue(now)
+                self.db.execute("UPDATE storages SET status = ? WHERE id = ? AND status = ?",
+                                (storage.status.value, storage.id,
+                                 StorageStatus.ACTIVE.value))
+                self.history.log(Operation(
+                    OperationType.OVERDUE, storage.id, storage.client_id, storage.cell_id, 0,
+                    f"Активне → Прострочене, прострочено діб: {storage.overdue_days(now)}",
+                    created_at=now))
+        return len(overdue)
 
     def get(self, storage_id: int) -> Storage:
         """Розміщення за номером квитанції (SELECT)."""
@@ -609,10 +649,12 @@ class StorageService:
     def list(self, client_id: int | None = None, status: str | None = None,
              sort_by: str = "placed_at") -> list[Storage]:
         """Розміщення з необов'язковими фільтрами за клієнтом і статусом (SELECT)."""
-        return [item for item, _, _ in self.list_with_details(client_id, status)]
+        statuses = (status,) if status else None
+        return [item for item, _, _ in self.list_with_details(client_id, statuses)]
 
     def list_with_details(self, client_id: int | None = None,
-                          status: str | None = None) -> list[tuple[Storage, str, str]]:
+                          statuses: tuple[str, ...] | None = None
+                          ) -> list[tuple[Storage, str, str]]:
         """
         Розміщення разом з ПІБ клієнта та номером комірки.
         SELECT з JOIN трьох пов'язаних таблиць: storages, clients, cells.
@@ -625,17 +667,20 @@ class StorageService:
         if client_id is not None:
             conditions.append("s.client_id = ?")
             params.append(client_id)
-        if status:
-            conditions.append("s.status = ?")
-            params.append(to_enum(StorageStatus, status).value)
+        if statuses:
+            values = [to_enum(StorageStatus, item).value for item in statuses]
+            conditions.append(f"s.status IN ({', '.join('?' * len(values))})")
+            params.extend(values)
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)
         sql += " ORDER BY s.placed_at, s.id"
         rows = self.db.fetch_all(sql, tuple(params))
         return [(row_to_storage(r), r["client_name"], r["cell_number"]) for r in rows]
 
-    def list_overdue(self, now: datetime) -> list[Storage]:
-        raise NotImplementedYet()
+    def list_overdue(self, now: datetime | None = None) -> list[Storage]:
+        """Прострочені розміщення (спочатку оновлює стани)."""
+        self.refresh_overdue(now)
+        return self.list(status=StorageStatus.OVERDUE.value)
 
 
 # --------------------------------------------------------------------------

@@ -1,0 +1,41 @@
+digraph StorageStates {
+    graph [rankdir=LR, fontname="DejaVu Sans", fontsize=20, nodesep=0.9, ranksep=1.3, pad=0.4,
+           label="UML State Machine Diagram: стани розміщення (Storage.status)", labelloc=t, bgcolor="white"];
+    node  [fontname="DejaVu Sans", fontsize=13];
+    edge  [fontname="DejaVu Sans", fontsize=11, color="#333333", arrowhead=vee];
+
+    start [shape=circle, style=filled, fillcolor="#222222", label="", width=0.28, fixedsize=true];
+    finish [shape=doublecircle, style=filled, fillcolor="#222222", label="", width=0.22, fixedsize=true, color="#222222"];
+
+    node [shape=plain];
+    ACTIVE [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" STYLE="ROUNDED" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><B>Активне</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">entry / комірка «Зайнята»,<BR/>квитанція з кодом доступу</TD></TR>
+</TABLE>>];
+    OVERDUE [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" STYLE="ROUNDED" BGCOLOR="#fff3d6" COLOR="#8a6d1d">
+<TR><TD><B>Прострочене</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">do / нарахування доплати<BR/>ціна × 1.5 за кожну добу</TD></TR>
+</TABLE>>];
+    COMPLETED [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" STYLE="ROUNDED" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><B>Завершене</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">entry / комірка «Вільна»,<BR/>збережено суму і дату видачі</TD></TR>
+</TABLE>>];
+    CANCELLED [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" STYLE="ROUNDED" BGCOLOR="#f4f4f4" COLOR="#666666">
+<TR><TD><B>Скасоване</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">entry / комірка «Вільна»,<BR/>сума 0 грн</TD></TR>
+</TABLE>>];
+
+    start -> ACTIVE [label="розмістити речі\n[є вільна комірка]\n/ INSERT storages"];
+    ACTIVE -> OVERDUE [label="минув оплачений термін\n[фактичні доби > оплачені]\n/ запис «Прострочення»"];
+    ACTIVE -> COMPLETED [label="видати речі\n[правильний код]\n/ оплата"];
+    OVERDUE -> COMPLETED [label="видати речі\n[правильний код]\n/ оплата з доплатою"];
+    ACTIVE -> CANCELLED [label="скасувати\n[≤ 15 хв після оформлення]"];
+    COMPLETED -> finish;
+    CANCELLED -> finish;
+
+    { rank=same; COMPLETED; CANCELLED; }
+}

@@ -20,13 +20,13 @@ digraph ClassDiagram {
     StorageStatus [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
 <TR><TD><I>«enumeration»</I><BR/><B>StorageStatus</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">ACTIVE = "Активне"<BR/>COMPLETED = "Завершене"</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">ACTIVE = "Активне"<BR/>OVERDUE = "Прострочене"<BR/>COMPLETED = "Завершене"<BR/>CANCELLED = "Скасоване"</TD></TR>
 </TABLE>>];
 
     OperationType [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
 <TR><TD><I>«enumeration»</I><BR/><B>OperationType</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">PLACE = "Розміщення"<BR/>ISSUE = "Видача"<BR/>CANCEL = "Скасування"<BR/>REJECTED = "Відхилено"</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">PLACE = "Розміщення"<BR/>ISSUE = "Видача"<BR/>CANCEL = "Скасування"<BR/>REJECTED = "Відхилено"<BR/>OVERDUE = "Прострочення"</TD></TR>
 </TABLE>>];
 
     Operation [label=<
@@ -62,7 +62,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Cell</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- number: str<BR/>- size: CellSize<BR/>- status: CellStatus<BR/>- location: str</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ is_free(): bool<BR/>+ occupy(): None<BR/>+ release(): None<BR/>+ mark_broken(): None<BR/>+ mark_repaired(): None<BR/>+ can_be_changed(): bool<BR/>+ __str__(): str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ is_free(): bool<BR/>+ change_status(target: CellStatus): None<BR/>+ occupy(): None<BR/>+ release(): None<BR/>+ mark_broken(): None<BR/>+ mark_repaired(): None<BR/>+ can_be_changed(): bool<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     Tariff [label=<
@@ -76,7 +76,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Storage</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_overdue(now: datetime): bool<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ calculate_price(now: datetime): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_open: bool  «property»<BR/>+ is_overdue(now: datetime): bool<BR/>+ change_status(target: StorageStatus): None<BR/>+ mark_overdue(now: datetime): None<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ calculate_price(now: datetime): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ cancel(now: datetime): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     // ---------- Сервіси та доступ до даних ----------
@@ -112,7 +112,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>StorageService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database<BR/>- cells: CellService<BR/>- tariffs: TariffService<BR/>- history: HistoryService</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ check_issue(storage_id, code, now=None): IssueQuote<BR/>+ issue(storage_id, code, now=None): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id, now=None): None<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, status=None): list[tuple]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ check_issue(storage_id, code, now=None): IssueQuote<BR/>+ issue(storage_id, code, now=None): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id, now=None): None<BR/>+ refresh_overdue(now=None): int<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, statuses=None): list[tuple]<BR/>+ list_overdue(now=None): list[Storage]</TD></TR>
 </TABLE>>];
 
     ReportService [label=<

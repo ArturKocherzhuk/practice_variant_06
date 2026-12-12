@@ -43,10 +43,37 @@ class CellStatus(Enum):
 
 
 class StorageStatus(Enum):
-    """Статус розміщення речей."""
+    """Стан розміщення речей (UML State Machine: docs/states.md)."""
 
     ACTIVE = "Активне"
+    OVERDUE = "Прострочене"
     COMPLETED = "Завершене"
+    CANCELLED = "Скасоване"
+
+
+# Дозволені переходи станів. Усе, чого немає в таблиці, заборонено.
+CELL_TRANSITIONS: dict[CellStatus, frozenset[CellStatus]] = {
+    CellStatus.FREE: frozenset({CellStatus.OCCUPIED, CellStatus.BROKEN}),
+    CellStatus.OCCUPIED: frozenset({CellStatus.FREE}),
+    CellStatus.BROKEN: frozenset({CellStatus.FREE}),
+}
+
+STORAGE_TRANSITIONS: dict[StorageStatus, frozenset[StorageStatus]] = {
+    StorageStatus.ACTIVE: frozenset({StorageStatus.OVERDUE, StorageStatus.COMPLETED,
+                                     StorageStatus.CANCELLED}),
+    StorageStatus.OVERDUE: frozenset({StorageStatus.COMPLETED}),
+    StorageStatus.COMPLETED: frozenset(),
+    StorageStatus.CANCELLED: frozenset(),
+}
+
+OPEN_STORAGE_STATUSES = (StorageStatus.ACTIVE, StorageStatus.OVERDUE)
+
+
+def check_transition(table: dict, current: Enum, target: Enum, what: str) -> None:
+    """Кидає DomainError, якщо перехід current → target не дозволений таблицею."""
+    if target not in table[current]:
+        raise DomainError(
+            f"Недопустимий перехід стану {what}: «{current.value}» → «{target.value}».")
 
 
 class OperationType(Enum):
@@ -56,6 +83,7 @@ class OperationType(Enum):
     ISSUE = "Видача"
     CANCEL = "Скасування"
     REJECTED = "Відхилено"
+    OVERDUE = "Прострочення"
 
 
 def to_enum(enum_cls, value):
@@ -135,17 +163,22 @@ class Cell:
         """Чи можна розмістити речі в комірці (BR-01)."""
         return self.status is CellStatus.FREE
 
+    def change_status(self, target: CellStatus) -> None:
+        """Змінює стан лише за таблицею CELL_TRANSITIONS."""
+        check_transition(CELL_TRANSITIONS, self.status, target, f"комірки {self.number}")
+        self.status = target
+
     def occupy(self) -> None:
         """Вільна → Зайнята (BR-01, BR-03)."""
         if not self.is_free():
             raise DomainError(f"Комірка {self.number} недоступна: {self.status.value}.")
-        self.status = CellStatus.OCCUPIED
+        self.change_status(CellStatus.OCCUPIED)
 
     def release(self) -> None:
         """Зайнята → Вільна після видачі речей (BR-03)."""
         if self.status is not CellStatus.OCCUPIED:
             raise DomainError(f"Комірка {self.number} не зайнята.")
-        self.status = CellStatus.FREE
+        self.change_status(CellStatus.FREE)
 
     def mark_broken(self) -> None:
         """Вільна → Несправна. Зайняту комірку змінювати не можна (BR-07)."""
@@ -153,13 +186,13 @@ class Cell:
             raise DomainError("У комірці зберігаються речі, змінити стан неможливо.")
         if self.status is CellStatus.BROKEN:
             raise DomainError(f"Комірка {self.number} вже несправна.")
-        self.status = CellStatus.BROKEN
+        self.change_status(CellStatus.BROKEN)
 
     def mark_repaired(self) -> None:
         """Несправна → Вільна."""
         if self.status is not CellStatus.BROKEN:
             raise DomainError(f"Комірка {self.number} не є несправною.")
-        self.status = CellStatus.FREE
+        self.change_status(CellStatus.FREE)
 
     def can_be_changed(self) -> bool:
         """Чи можна редагувати або видаляти комірку (BR-07)."""
@@ -259,9 +292,25 @@ class Storage:
         """Кількість діб понад оплачений термін."""
         return max(0, self.actual_days(now) - self.planned_days)
 
+    @property
+    def is_open(self) -> bool:
+        """Речі ще в комірці: розміщення активне або прострочене."""
+        return self.status in OPEN_STORAGE_STATUSES
+
     def is_overdue(self, now: datetime) -> bool:
-        """Активне розміщення, у якого минув оплачений термін (BR-11)."""
-        return self.status is StorageStatus.ACTIVE and self.overdue_days(now) > 0
+        """Відкрите розміщення, у якого минув оплачений термін (BR-11)."""
+        return self.is_open and self.overdue_days(now) > 0
+
+    def change_status(self, target: StorageStatus) -> None:
+        """Змінює стан лише за таблицею STORAGE_TRANSITIONS."""
+        check_transition(STORAGE_TRANSITIONS, self.status, target, f"розміщення №{self.id}")
+        self.status = target
+
+    def mark_overdue(self, now: datetime) -> None:
+        """Активне → Прострочене, коли минув оплачений термін (BR-11)."""
+        if self.overdue_days(now) <= 0:
+            raise DomainError("Оплачений термін ще не минув, розміщення не прострочене.")
+        self.change_status(StorageStatus.OVERDUE)
 
     def calculate_price(self, now: datetime) -> float:
         """Вартість на момент now за ціною, зафіксованою під час розміщення."""
@@ -279,12 +328,22 @@ class Storage:
         return self.status is StorageStatus.ACTIVE and minutes <= CANCEL_WINDOW_MINUTES
 
     def complete(self, returned_at: datetime, total: float) -> None:
-        """Завершує розміщення. Повторне завершення заборонене."""
+        """Активне / Прострочене → Завершене (видача речей). Повторне завершення заборонене."""
         if self.status is StorageStatus.COMPLETED:
             raise DomainError("Розміщення вже завершене, речі видано раніше.")
+        self.change_status(StorageStatus.COMPLETED)
         self.returned_at = returned_at
         self.total_price = total
-        self.status = StorageStatus.COMPLETED
+
+    def cancel(self, now: datetime) -> None:
+        """Активне → Скасоване протягом CANCEL_WINDOW_MINUTES хв (BR-13)."""
+        if self.status is StorageStatus.ACTIVE and not self.can_be_cancelled(now):
+            raise DomainError(
+                f"Скасування можливе лише протягом {CANCEL_WINDOW_MINUTES} хв після "
+                "оформлення. Оформіть видачу речей з оплатою (меню 7).")
+        self.change_status(StorageStatus.CANCELLED)
+        self.returned_at = now
+        self.total_price = 0.0
 
     def __str__(self) -> str:
         text = (f"Квитанція №{self.id}: клієнт {self.client_id}, комірка {self.cell_id}, "

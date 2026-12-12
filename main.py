@@ -15,6 +15,8 @@ from models import (
     CANCEL_WINDOW_MINUTES,
     MAX_DAYS,
     MIN_DAYS,
+    STORAGE_TRANSITIONS,
+    CELL_TRANSITIONS,
     Cell,
     Client,
     DomainError,
@@ -27,6 +29,7 @@ from services import (
     ClientService,
     HistoryService,
     NoFreeCellError,
+    OPEN_STATUS_VALUES,
     ReportService,
     StorageService,
     TariffService,
@@ -34,7 +37,7 @@ from services import (
 
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 LINE = "=" * 50
 
 
@@ -211,6 +214,14 @@ class ConsoleApp:
         """Головний цикл: показує меню, поки користувач не обере вихід."""
         show_header()
         print("Програму успішно запущено.")
+        try:
+            changed = self.storages.refresh_overdue()
+        except (DomainError, DatabaseError) as error:
+            print(f"Помилка оновлення станів: {error}")
+        else:
+            if changed:
+                print(f"Оплачений термін минув для {changed} розміщень: "
+                      "їхній стан змінено на «Прострочене».")
         while True:
             self.show_menu()
             try:
@@ -509,17 +520,33 @@ class ConsoleApp:
         self.print_cells(self.cells.list_free(size or None), "Вільних комірок немає.")
 
     def show_storages(self) -> None:
-        choose("Перегляд розміщень:", {
+        self.storages.refresh_overdue()
+        choose("Розміщення:", {
             "1": ("Усі розміщення", lambda: self.print_storages(
                 self.storages.list_with_details())),
-            "2": ("Лише активні", lambda: self.print_storages(
-                self.storages.list_with_details(status="Активне"), "Активних розміщень немає.")),
-            "3": ("Розміщення за номером квитанції", self.show_storage_by_id),
-            "4": ("Змінити опис речей", self.edit_storage),
-            "5": (f"Скасувати розміщення (до {CANCEL_WINDOW_MINUTES} хв після оформлення)",
+            "2": ("Відкриті (активні та прострочені)", lambda: self.print_storages(
+                self.storages.list_with_details(statuses=OPEN_STATUS_VALUES),
+                "Відкритих розміщень немає.")),
+            "3": ("Прострочені", lambda: self.print_storages(
+                self.storages.list_with_details(statuses=("Прострочене",)),
+                "Прострочених розміщень немає.")),
+            "4": ("Розміщення за номером квитанції", self.show_storage_by_id),
+            "5": ("Змінити опис речей", self.edit_storage),
+            "6": (f"Скасувати розміщення (до {CANCEL_WINDOW_MINUTES} хв після оформлення)",
                   self.cancel_storage),
-            "6": ("Історія операцій", self.show_history),
+            "7": ("Історія операцій", self.show_history),
+            "8": ("Стани та дозволені переходи", self.show_transitions),
         })
+
+    @staticmethod
+    def show_transitions() -> None:
+        """Виводить таблиці дозволених переходів станів (docs/states.md)."""
+        for title, table in (("Розміщення", STORAGE_TRANSITIONS), ("Комірка", CELL_TRANSITIONS)):
+            print(f"\n{title}:")
+            for state, targets in table.items():
+                ordered = [t for t in type(state) if t in targets]
+                allowed = ", ".join(t.value for t in ordered) or "— (кінцевий стан)"
+                print(f"  {state.value:<12} → {allowed}")
 
     def show_storage_by_id(self) -> None:
         storage = self.storages.get(ask_int("Номер квитанції: ", 1))

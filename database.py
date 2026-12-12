@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -60,7 +61,7 @@ CREATE TABLE IF NOT EXISTS storages (
     returned_at   TEXT,
     total_price   REAL,
     status        TEXT    NOT NULL DEFAULT 'Активне'
-                          CHECK (status IN ('Активне', 'Завершене'))
+                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване'))
 );
 
 -- Історія операцій (BR-14). storage_id без зовнішнього ключа:
@@ -68,7 +69,8 @@ CREATE TABLE IF NOT EXISTS storages (
 CREATE TABLE IF NOT EXISTS operations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     operation  TEXT    NOT NULL
-                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено')),
+                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено',
+                                            'Прострочення')),
     storage_id INTEGER,
     client_id  INTEGER REFERENCES clients (id) ON DELETE RESTRICT,
     cell_id    INTEGER REFERENCES cells (id)   ON DELETE RESTRICT,
@@ -79,11 +81,28 @@ CREATE TABLE IF NOT EXISTS operations (
 
 CREATE INDEX IF NOT EXISTS ix_operations_storage ON operations (storage_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
-    ON storages (cell_id) WHERE status = 'Активне';
+-- Одна комірка — не більше одного відкритого (активного або простроченого) розміщення (BR-02)
+DROP INDEX IF EXISTS ux_storages_active_cell;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_open_cell
+    ON storages (cell_id) WHERE status IN ('Активне', 'Прострочене');
 CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);
 CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
 """
+
+
+# Таблиці, обмеження CHECK яких змінювались між версіями програми, і ознака
+# нової версії. Якщо в наявній БД ознаки немає, таблицю перебудовують
+# зі збереженням даних (SQLite не вміє змінювати CHECK через ALTER TABLE).
+MIGRATIONS = {
+    "storages": "'Прострочене'",
+    "operations": "'Прострочення'",
+}
+
+
+def _create_table_sql(table: str) -> str:
+    """Повертає CREATE TABLE для таблиці з SCHEMA."""
+    match = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \(.*?\n\);", SCHEMA, re.S)
+    return match.group(0)
 
 
 class DatabaseError(Exception):
@@ -130,6 +149,7 @@ class Database:
         """Створює таблиці (якщо їх немає) і стандартні тарифи."""
         conn = self._conn()
         try:
+            self._migrate(conn)
             conn.executescript(SCHEMA)
             conn.executemany(
                 "INSERT OR IGNORE INTO tariffs (cell_size, price_per_day, overdue_rate) "
@@ -140,6 +160,27 @@ class Database:
         except sqlite3.Error as error:
             conn.rollback()
             raise DatabaseError(f"Не вдалося створити структуру бази даних: {error}") from error
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Оновлює таблиці бази, створеної попередньою версією програми."""
+        for table, marker in MIGRATIONS.items():
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                               (table,)).fetchone()
+            if row is None or marker in row[0]:
+                continue
+            new_sql = _create_table_sql(table).replace(
+                f"CREATE TABLE IF NOT EXISTS {table} (", f"CREATE TABLE {table}_new (")
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.executescript(
+                "BEGIN;"
+                f"{new_sql}"
+                f"INSERT INTO {table}_new SELECT * FROM {table};"
+                f"DROP TABLE {table};"
+                f"ALTER TABLE {table}_new RENAME TO {table};"
+                "COMMIT;"
+            )
+            conn.execute("PRAGMA foreign_keys = ON")
 
     # ---------- запити ----------
 

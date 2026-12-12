@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS storages (
     returned_at   TEXT,
     total_price   REAL,
     status        TEXT    NOT NULL DEFAULT 'Активне'
-                          CHECK (status IN ('Активне', 'Завершене'))
+                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване'))
 );
 
 -- Історія операцій (BR-14). storage_id без зовнішнього ключа:
@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS storages (
 CREATE TABLE IF NOT EXISTS operations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     operation  TEXT    NOT NULL
-                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено')),
+                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено',
+                                            'Прострочення')),
     storage_id INTEGER,
     client_id  INTEGER REFERENCES clients (id) ON DELETE RESTRICT,
     cell_id    INTEGER REFERENCES cells (id)   ON DELETE RESTRICT,
@@ -61,8 +62,10 @@ CREATE TABLE IF NOT EXISTS operations (
 
 CREATE INDEX IF NOT EXISTS ix_operations_storage ON operations (storage_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
-    ON storages (cell_id) WHERE status = 'Активне';
+-- Одна комірка — не більше одного відкритого (активного або простроченого) розміщення (BR-02)
+DROP INDEX IF EXISTS ux_storages_active_cell;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_open_cell
+    ON storages (cell_id) WHERE status IN ('Активне', 'Прострочене');
 CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);
 CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
 

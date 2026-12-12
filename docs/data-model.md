@@ -44,6 +44,7 @@
 | `mark_broken()` | Вільна → Несправна; для зайнятої заборонено (BR-07) |
 | `mark_repaired()` | Несправна → Вільна |
 | `can_be_changed()` | Чи можна редагувати або видалити комірку (не зайнята) |
+| `change_status(target)` | Змінює стан лише за таблицею `CELL_TRANSITIONS` |
 
 ### 1.3. `Tariff`: тариф для розміру комірки
 
@@ -74,7 +75,7 @@
 | `overdue_rate` | `float` | Коефіцієнт прострочення на момент оформлення |
 | `returned_at` | `datetime \| None` | Дата видачі, `None`, поки речі в комірці |
 | `total_price` | `float \| None` | Фактична вартість, рахується під час видачі |
-| `status` | `StorageStatus` | Активне / Завершене |
+| `status` | `StorageStatus` | Активне / Прострочене / Завершене / Скасоване |
 
 | Метод | Призначення |
 |---|---|
@@ -83,6 +84,10 @@
 | `is_overdue(now)` | Чи прострочене активне розміщення (BR-11) |
 | `calculate_price(now)` | Вартість на момент `now` за ціною, зафіксованою під час розміщення (BR-05) |
 | `check_code(code)` | Перевіряє код доступу (BR-04) |
+| `change_status(target)` | Змінює стан лише за таблицею `STORAGE_TRANSITIONS` |
+| `mark_overdue(now)` | Активне → Прострочене, якщо минув оплачений термін |
+| `cancel(now)` | Активне → Скасоване протягом 15 хв (BR-13) |
+| `is_open` «property» | Активне або Прострочене (речі в комірці) |
 | `complete(returned_at, total)` | Завершує розміщення; повторне завершення заборонене |
 | `generate_code()` «static» | Генерує випадковий код доступу |
 | `__str__()` | Короткий опис квитанції для консолі |
@@ -109,8 +114,8 @@
 |---|---|---|
 | `CellSize` | `S`, `M`, `L` | `Cell.size`, `Tariff.cell_size` |
 | `CellStatus` | `FREE` «Вільна», `OCCUPIED` «Зайнята», `BROKEN` «Несправна» | `Cell.status` |
-| `StorageStatus` | `ACTIVE` «Активне», `COMPLETED` «Завершене» | `Storage.status` |
-| `OperationType` | `PLACE` «Розміщення», `ISSUE` «Видача», `CANCEL` «Скасування», `REJECTED` «Відхилено» | `Operation.operation` |
+| `StorageStatus` | `ACTIVE` «Активне», `OVERDUE` «Прострочене», `COMPLETED` «Завершене», `CANCELLED` «Скасоване» | `Storage.status` (переходи: [`states.md`](states.md)) |
+| `OperationType` | `PLACE` «Розміщення», `ISSUE` «Видача», `CANCEL` «Скасування», `REJECTED` «Відхилено», `OVERDUE` «Прострочення» | `Operation.operation` |
 
 Переліки замість рядків не дають записати в об'єкт неіснуючий розмір чи статус.
 
@@ -203,14 +208,14 @@
 | `overdue_rate` | REAL | NOT NULL, CHECK ≥ 1 |
 | `returned_at` | TEXT | NULL, поки речі в комірці |
 | `total_price` | REAL | NULL, поки речі в комірці |
-| `status` | TEXT | NOT NULL, DEFAULT 'Активне', CHECK у (Активне, Завершене) |
+| `status` | TEXT | NOT NULL, DEFAULT 'Активне', CHECK у (Активне, Прострочене, Завершене, Скасоване) |
 
 **`operations`**: історія операцій (BR-14)
 
 | Поле | Тип | Обмеження |
 |---|---|---|
 | `id` | INTEGER | **PK**, AUTOINCREMENT |
-| `operation` | TEXT | NOT NULL, CHECK у (Розміщення, Видача, Скасування, Відхилено) |
+| `operation` | TEXT | NOT NULL, CHECK у (Розміщення, Видача, Скасування, Відхилено, Прострочення) |
 | `storage_id` | INTEGER | Номер квитанції, без FK: зберігається і після скасування |
 | `client_id` | INTEGER | **FK** → `clients.id`, ON DELETE RESTRICT |
 | `cell_id` | INTEGER | **FK** → `cells.id`, ON DELETE RESTRICT |
@@ -232,7 +237,7 @@
 
 | Індекс | Призначення |
 |---|---|
-| `ux_storages_active_cell`: UNIQUE (`cell_id`) WHERE `status = 'Активне'` | На рівні БД гарантує, що в комірці не більше одного активного розміщення (BR-02) |
+| `ux_storages_open_cell`: UNIQUE (`cell_id`) WHERE `status IN ('Активне', 'Прострочене')` | На рівні БД гарантує, що в комірці не більше одного відкритого розміщення (BR-02) |
 | `ix_storages_client` (`client_id`) | Швидкий пошук розміщень клієнта |
 | `ix_storages_status` (`status`) | Швидке отримання активних і прострочених розміщень |
 
@@ -280,7 +285,7 @@ CREATE TABLE IF NOT EXISTS storages (
     returned_at   TEXT,
     total_price   REAL,
     status        TEXT    NOT NULL DEFAULT 'Активне'
-                          CHECK (status IN ('Активне', 'Завершене'))
+                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване'))
 );
 
 -- Історія операцій (BR-14). storage_id без зовнішнього ключа:
@@ -288,7 +293,8 @@ CREATE TABLE IF NOT EXISTS storages (
 CREATE TABLE IF NOT EXISTS operations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     operation  TEXT    NOT NULL
-                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено')),
+                       CHECK (operation IN ('Розміщення', 'Видача', 'Скасування', 'Відхилено',
+                                            'Прострочення')),
     storage_id INTEGER,
     client_id  INTEGER REFERENCES clients (id) ON DELETE RESTRICT,
     cell_id    INTEGER REFERENCES cells (id)   ON DELETE RESTRICT,
@@ -299,8 +305,10 @@ CREATE TABLE IF NOT EXISTS operations (
 
 CREATE INDEX IF NOT EXISTS ix_operations_storage ON operations (storage_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_active_cell
-    ON storages (cell_id) WHERE status = 'Активне';
+-- Одна комірка — не більше одного відкритого (активного або простроченого) розміщення (BR-02)
+DROP INDEX IF EXISTS ux_storages_active_cell;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_storages_open_cell
+    ON storages (cell_id) WHERE status IN ('Активне', 'Прострочене');
 CREATE INDEX IF NOT EXISTS ix_storages_client ON storages (client_id);
 CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
 ```
