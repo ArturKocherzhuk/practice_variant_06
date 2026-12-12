@@ -48,7 +48,7 @@ class StorageStatus(Enum):
     COMPLETED = "Завершене"
 
 
-def _to_enum(enum_cls, value):
+def to_enum(enum_cls, value):
     """Перетворює рядок на значення переліку або кидає DomainError."""
     if isinstance(value, enum_cls):
         return value
@@ -117,8 +117,8 @@ class Cell:
         self.number = number.strip().upper()
         if not self.number:
             raise DomainError("Номер комірки не може бути порожнім.")
-        self.size = _to_enum(CellSize, size)
-        self.status = _to_enum(CellStatus, status)
+        self.size = to_enum(CellSize, size)
+        self.status = to_enum(CellStatus, status)
         self.location = location.strip()
 
     def is_free(self) -> bool:
@@ -170,7 +170,7 @@ class Tariff:
     def __init__(self, cell_size: CellSize | str, price_per_day: float,
                  overdue_rate: float = 1.5, id: int | None = None) -> None:
         self.id = id
-        self.cell_size = _to_enum(CellSize, cell_size)
+        self.cell_size = to_enum(CellSize, cell_size)
         self.price_per_day = float(price_per_day)
         self.overdue_rate = float(overdue_rate)
         self.validate()
@@ -233,7 +233,7 @@ class Storage:
         self.overdue_rate = float(overdue_rate)
         self.returned_at = returned_at
         self.total_price = total_price
-        self.status = _to_enum(StorageStatus, status)
+        self.status = to_enum(StorageStatus, status)
 
     @staticmethod
     def generate_code() -> str:

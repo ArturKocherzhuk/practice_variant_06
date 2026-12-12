@@ -57,21 +57,21 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>Database</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- path: str<BR/>- connection: sqlite3.Connection</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ connect(): None<BR/>+ init_schema(): None<BR/>+ execute(sql, params): int<BR/>+ fetch_one(sql, params): Row | None<BR/>+ fetch_all(sql, params): list[Row]<BR/>+ close(): None</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ connect(): None<BR/>+ init_schema(): None<BR/>+ execute(sql, params): int<BR/>+ fetch_one(sql, params): Row | None<BR/>+ fetch_all(sql, params): list[Row]<BR/>+ transaction(): ContextManager<BR/>+ close(): None</TD></TR>
 </TABLE>>];
 
     ClientService [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>ClientService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(full_name, phone, document): Client<BR/>+ get(client_id): Client<BR/>+ list_all(): list[Client]<BR/>+ find(text): list[Client]<BR/>+ update(client): None<BR/>+ delete(client_id): None</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(full_name, phone, document): Client<BR/>+ get(client_id): Client<BR/>+ get_by_phone(phone): Client<BR/>+ list_all(): list[Client]<BR/>+ find(text): list[Client]<BR/>+ update(client): None<BR/>+ delete(client_id): None</TD></TR>
 </TABLE>>];
 
     CellService [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>CellService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(number, size, location): Cell<BR/>+ get_by_number(number): Cell<BR/>+ list_all(): list[Cell]<BR/>+ list_free(size=None): list[Cell]<BR/>+ update(cell): None<BR/>+ change_status(number, status): None<BR/>+ delete(number): None</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(number, size, location): Cell<BR/>+ get(cell_id): Cell<BR/>+ get_by_number(number): Cell<BR/>+ list_all(): list[Cell]<BR/>+ list_free(size=None): list[Cell]<BR/>+ update(cell): None<BR/>+ change_status(number, status): None<BR/>+ delete(number): None</TD></TR>
 </TABLE>>];
 
     TariffService [label=<
@@ -85,7 +85,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>StorageService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database<BR/>- cells: CellService<BR/>- tariffs: TariffService</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ issue(storage_id, code): Storage<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ place(client_id, size, days, description): Storage<BR/>+ calculate_price(storage, now): float<BR/>+ issue(storage_id, code): Storage<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, status=None): list[tuple]<BR/>+ list_overdue(now): list[Storage]</TD></TR>
 </TABLE>>];
 
     ReportService [label=<

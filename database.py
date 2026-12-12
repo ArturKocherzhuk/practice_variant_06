@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_DB_PATH = Path(__file__).with_name("luggage_storage.db")
@@ -79,6 +80,7 @@ class Database:
     def __init__(self, path: str | Path = DEFAULT_DB_PATH) -> None:
         self.path = str(path)
         self.connection: sqlite3.Connection | None = None
+        self._in_transaction = False
 
     # ---------- підключення ----------
 
@@ -133,16 +135,39 @@ class Database:
         conn = self._conn()
         try:
             cursor = conn.execute(sql, params)
-            conn.commit()
+            if not self._in_transaction:
+                conn.commit()
         except sqlite3.IntegrityError as error:
-            conn.rollback()
+            if not self._in_transaction:
+                conn.rollback()
             raise DatabaseError(self._integrity_message(error)) from error
         except sqlite3.Error as error:
-            conn.rollback()
+            if not self._in_transaction:
+                conn.rollback()
             raise DatabaseError(f"Помилка бази даних: {error}") from error
         if sql.lstrip().upper().startswith("INSERT"):
             return cursor.lastrowid
         return cursor.rowcount
+
+    @contextmanager
+    def transaction(self):
+        """
+        Виконує кілька запитів як одну операцію: або всі зміни зберігаються,
+        або (у разі помилки) жодна.
+        """
+        conn = self._conn()
+        if self._in_transaction:
+            yield self
+            return
+        self._in_transaction = True
+        try:
+            yield self
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self._in_transaction = False
 
     def fetch_one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
         """Повертає один рядок або None."""
