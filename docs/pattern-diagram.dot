@@ -1,0 +1,88 @@
+digraph StrategyPattern {
+    graph [rankdir=TB, fontname="DejaVu Sans", fontsize=20, nodesep=0.8, ranksep=0.9, pad=0.4,
+           label="Патерн «Стратегія» (Strategy): розрахунок вартості зберігання", labelloc=t,
+           bgcolor="white", forcelabels=true];
+    node  [shape=plain, fontname="DejaVu Sans", fontsize=12];
+    edge  [fontname="DejaVu Sans", fontsize=11, color="#333333"];
+
+    Strategy [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
+<TR><TD><I>«abstract» Strategy</I><BR/><B><I>PricingStrategy</I></B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ key: str<BR/>+ title: str<BR/>+ description: str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ calculate(price_per_day, overdue_rate,<BR/>      planned_days, actual_days): PriceBreakdown<BR/>+ prepaid(price_per_day, overdue_rate, planned_days): float<BR/><I>+ overdue_amount(price_per_day, overdue_rate, overdue_days): float  «abstract»</I><BR/>+ discount(regular_amount, planned_days): float</TD></TR>
+</TABLE>>];
+
+    Standard [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><I>ConcreteStrategy</I><BR/><B>StandardPricing</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">key = "standard"</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ overdue_amount(): ціна × коефіцієнт × доби</TD></TR>
+</TABLE>>];
+
+    LongTerm [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><I>ConcreteStrategy</I><BR/><B>LongTermPricing</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">key = "long_term"<BR/>MIN_PAID_DAYS = 7<BR/>DISCOUNT_RATE = 0.15</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ discount(): 15 % від оплаченої частини,<BR/>  якщо оплачено ≥ 7 діб</TD></TR>
+</TABLE>>];
+
+    NoPenalty [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><I>ConcreteStrategy</I><BR/><B>NoPenaltyPricing</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">key = "no_penalty"</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ overdue_amount(): ціна × доби</TD></TR>
+</TABLE>>];
+
+    Breakdown [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff" COLOR="#555555">
+<TR><TD><I>«dataclass»</I><BR/><B>PriceBreakdown</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ regular_days: int<BR/>+ overdue_days: int<BR/>+ regular_amount: float<BR/>+ overdue_amount: float<BR/>+ discount: float</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ total: float  «property»</TD></TR>
+</TABLE>>];
+
+    Registry [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff" COLOR="#555555">
+<TR><TD><I>«module» pricing.py</I></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">PRICING_STRATEGIES: dict[str, PricingStrategy]</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">get_pricing(key): PricingStrategy</TD></TR>
+</TABLE>>];
+
+    Tariff [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><I>Context</I><BR/><B>Tariff</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- cell_size: CellSize<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- pricing: str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ strategy: PricingStrategy  «property»<BR/>+ calculate(planned_days, actual_days): float<BR/>+ prepaid(planned_days): float</TD></TR>
+</TABLE>>];
+
+    Storage [label=<
+<TABLE BORDER="2" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
+<TR><TD><I>Context</I><BR/><B>Storage</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- price_per_day: float<BR/>- overdue_rate: float<BR/>- planned_days: int<BR/>- pricing: str  (зафіксовано з тарифу)</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ strategy: PricingStrategy  «property»<BR/>+ price_breakdown(now): PriceBreakdown<BR/>+ calculate_price(now): float<BR/>+ prepaid(): float</TD></TR>
+</TABLE>>];
+
+    Client [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#f4f4f4" COLOR="#666666">
+<TR><TD><I>Client</I></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T"><B>TariffService</B>.set_tariff(..., pricing)<BR/><B>StorageService</B>.quote / place / check_issue / issue<BR/><B>ConsoleApp</B>: меню 5 «Тарифи», 6, 7</TD></TR>
+</TABLE>>];
+
+    { rank=same; Client; }
+    { rank=same; Tariff; Storage; Registry; }
+    { rank=same; Strategy; Breakdown; }
+    { rank=same; Standard; NoPenalty; }
+
+    Client -> Tariff  [arrowhead=vee, label=" обирає стратегію "];
+    Client -> Storage [arrowhead=vee, label=" запитує суму "];
+    Tariff -> Strategy  [arrowhead=vee, label="  strategy  ", taillabel="1", headlabel="1"];
+    Storage -> Strategy [arrowhead=vee, label="  strategy  ", taillabel="1", headlabel="1"];
+    Tariff -> Registry  [style=dashed, arrowhead=vee, label=" get_pricing(key) "];
+    Storage -> Registry [style=dashed, arrowhead=vee];
+    Registry -> Strategy [arrowtail=odiamond, dir=back, label=" містить екземпляри "];
+    Strategy -> Breakdown [style=dashed, arrowhead=vee, label=" «create» "];
+
+    Strategy -> Standard  [dir=back, arrowtail=onormal];
+    Strategy -> NoPenalty [dir=back, arrowtail=onormal];
+    Standard -> LongTerm  [dir=back, arrowtail=onormal];
+    { rank=same; LongTerm; }
+}

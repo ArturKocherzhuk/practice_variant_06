@@ -173,6 +173,7 @@
 | `cell_size` | TEXT | NOT NULL, UNIQUE, CHECK у (`S`, `M`, `L`) |
 | `price_per_day` | REAL | NOT NULL, CHECK > 0 |
 | `overdue_rate` | REAL | NOT NULL, DEFAULT 1.5, CHECK ≥ 1 |
+| `pricing` | TEXT | NOT NULL, DEFAULT 'standard', CHECK у (standard, long_term, no_penalty) — стратегія тарифікації ([`design-pattern.md`](design-pattern.md)) |
 
 **`cells`**: комірки
 
@@ -210,6 +211,7 @@
 | `returned_at` | TEXT | NULL, поки речі в комірці |
 | `total_price` | REAL | NULL, поки речі в комірці |
 | `status` | TEXT | NOT NULL, DEFAULT 'Активне', CHECK у (Активне, Прострочене, Завершене, Скасоване) |
+| `pricing` | TEXT | NOT NULL, DEFAULT 'standard' — стратегія тарифікації, зафіксована під час розміщення |
 
 **`operations`**: історія операцій (BR-14)
 
@@ -252,7 +254,9 @@ CREATE TABLE IF NOT EXISTS tariffs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     cell_size     TEXT    NOT NULL UNIQUE CHECK (cell_size IN ('S', 'M', 'L')),
     price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
-    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1)
+    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1),
+    pricing       TEXT    NOT NULL DEFAULT 'standard'
+                          CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))
 );
 
 CREATE TABLE IF NOT EXISTS cells (
@@ -286,7 +290,9 @@ CREATE TABLE IF NOT EXISTS storages (
     returned_at   TEXT,
     total_price   REAL,
     status        TEXT    NOT NULL DEFAULT 'Активне'
-                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване'))
+                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване')),
+    pricing       TEXT    NOT NULL DEFAULT 'standard'
+                          CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))
 );
 
 -- Історія операцій (BR-14). storage_id без зовнішнього ключа:

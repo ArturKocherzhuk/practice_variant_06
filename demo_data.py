@@ -71,6 +71,8 @@ def load_demo_data(db: Database, now: datetime | None = None) -> dict[str, int]:
     for number, size, location in CELLS:
         cells.add(number, size, location)
     cells.change_status("D-01", "Несправна")
+    # Великі комірки здебільшого беруть надовго: для L — довгостроковий тариф (патерн Strategy).
+    tariffs.set_tariff("L", 90, 1.5, "long_term")
 
     # Події виконуються в хронологічному порядку, щоб комірки займались і
     # звільнялись так, як це було б у реальній роботі камери схову.

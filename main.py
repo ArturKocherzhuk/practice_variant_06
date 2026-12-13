@@ -14,6 +14,7 @@ from typing import Callable, Sequence, TypeVar
 
 import validators as v
 from database import Database, DatabaseError
+from pricing import PRICING_STRATEGIES
 from models import (
     CANCEL_WINDOW_MINUTES,
     MAX_DAYS,
@@ -25,7 +26,6 @@ from models import (
     DomainError,
     Operation,
     Storage,
-    calculate_price,
 )
 from services import (
     CELL_SORT,
@@ -46,7 +46,7 @@ from validators import ValidationError
 T = TypeVar("T")
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 LINE = "=" * 50
 ERROR_LOG = Path(__file__).with_name("errors.log")
 
@@ -427,16 +427,23 @@ class ConsoleApp:
         if not tariffs:
             print("Тарифи не задано.")
             return
-        print_table(("ID", "Розмір", "Ціна за добу, грн", "Коефіцієнт прострочення"),
-                    [(t.id, t.cell_size.value, f"{t.price_per_day:.2f}", f"{t.overdue_rate:g}")
-                     for t in tariffs])
+        print_table(("ID", "Розмір", "Ціна за добу, грн", "Коефіцієнт прострочення",
+                     "Тарифікація"),
+                    [(t.id, t.cell_size.value, f"{t.price_per_day:.2f}", f"{t.overdue_rate:g}",
+                      t.strategy.title) for t in tariffs])
+        print("\nТипи тарифікації:")
+        for strategy in PRICING_STRATEGIES.values():
+            print(f"  {strategy.title}: {strategy.description}")
         if not confirm("Змінити тариф?"):
             return
         size = ask_size()
         current = self.tariffs.get(size)
         price = ask_edit("Ціна за добу, грн (0–10000)", current.price_per_day, v.validate_price)
         rate = ask_edit("Коефіцієнт прострочення (1–5)", current.overdue_rate, v.validate_rate)
-        tariff = self.tariffs.set_tariff(size, price, rate)
+        pricing = pick(f"Тарифікація (Enter — залишити «{current.strategy.title}»):",
+                       {key: f"{st.title} — {st.description}"
+                        for key, st in PRICING_STRATEGIES.items()})
+        tariff = self.tariffs.set_tariff(size, price, rate, pricing)
         print(f"Тариф збережено: {tariff}")
         print("Новий тариф діє для нових розміщень; ціна в уже оформлених квитанціях не змінюється.")
 
@@ -492,17 +499,18 @@ class ConsoleApp:
         print(f"  Клієнт:       {offer.client.full_name}")
         print(f"  Комірка:      {offer.cell.number} (розмір {offer.cell.size.value})")
         print(f"  Оплачено діб: {offer.days} × {offer.tariff.price_per_day:.2f} грн")
+        print(f"  Тарифікація:  {offer.tariff.strategy.title}")
         print(f"  Сума:         {offer.amount:.2f} грн")
-        print(f"  Кожна доба понад оплачений термін коштуватиме "
-              f"{offer.tariff.price_per_day * offer.tariff.overdue_rate:.2f} грн.")
+        overdue_day = offer.tariff.strategy.calculate(
+            offer.tariff.price_per_day, offer.tariff.overdue_rate, 1, 2).overdue_amount
+        print(f"  Кожна доба понад оплачений термін коштуватиме {overdue_day:.2f} грн.")
         if not confirm("Оформити розміщення?"):
             print("Розміщення скасовано. Дані не змінено.")
             return
 
         storage = self.storages.place(client.id, size, days, description)
         cell = self.cells.get(storage.cell_id)
-        prepaid = calculate_price(storage.price_per_day, storage.overdue_rate,
-                                  storage.planned_days, storage.planned_days)
+        prepaid = storage.prepaid()
         print("\nРечі розміщено. КВИТАНЦІЯ")
         print(f"  Номер квитанції: {storage.id}")
         print(f"  Клієнт:          {client.full_name}")
@@ -511,7 +519,8 @@ class ConsoleApp:
         print(f"  Дата розміщення: {storage.placed_at:%d.%m.%Y %H:%M}")
         print(f"  Оплачено діб:    {storage.planned_days}")
         print(f"  До сплати:       {prepaid:.2f} грн "
-              f"({storage.planned_days} × {storage.price_per_day:.2f})")
+              f"({storage.planned_days} × {storage.price_per_day:.2f}, "
+              f"тарифікація «{storage.strategy.title}»)")
         print("Повідомте клієнту номер квитанції та код доступу: без них речі не видаються.")
 
     def issue_items(self) -> None:
@@ -523,11 +532,15 @@ class ConsoleApp:
         print(f"\nКвитанція №{s.id}: {quote.client_name}, комірка {quote.cell_number}")
         print(f"  Розміщено:        {s.placed_at:%d.%m.%Y %H:%M}")
         print(f"  Зберігалось діб:  {quote.actual_days} (оплачено при оформленні: {s.planned_days})")
-        print(f"  Основна сума:     {quote.regular_amount:.2f} грн "
-              f"({min(quote.actual_days, s.planned_days)} × {s.price_per_day:.2f})")
-        if quote.overdue_days:
-            print(f"  Прострочення:     {quote.overdue_amount:.2f} грн "
-                  f"({quote.overdue_days} × {s.price_per_day:.2f} × {s.overdue_rate:g})")
+        price = quote.price
+        print(f"  Тарифікація:      {s.strategy.title}")
+        print(f"  Основна сума:     {price.regular_amount:.2f} грн "
+              f"({price.regular_days} × {s.price_per_day:.2f})")
+        if price.discount:
+            print(f"  Знижка:          −{price.discount:.2f} грн")
+        if price.overdue_days:
+            print(f"  Прострочення:     {price.overdue_amount:.2f} грн "
+                  f"({price.overdue_days} діб, {s.strategy.description})")
         print(f"  РАЗОМ:            {quote.total:.2f} грн")
         if not confirm("Підтвердити оплату і видати речі?"):
             print("Видачу скасовано. Речі залишаються в комірці.")
@@ -580,6 +593,7 @@ class ConsoleApp:
         print(f"  Комірка:   {cell.number} (розмір {cell.size.value})")
         print(f"  Розміщено: {storage.placed_at:%d.%m.%Y %H:%M}, оплачено діб: {storage.planned_days}")
         print(f"  Тариф:     {storage.price_per_day:.2f} грн/доба, прострочення ×{storage.overdue_rate:g}")
+        print(f"  Тарифікація: {storage.strategy.title} ({storage.strategy.description})")
         if storage.description:
             print(f"  Речі:      {storage.description}")
         if storage.total_price is not None:

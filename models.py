@@ -14,6 +14,8 @@ import secrets
 from datetime import date, datetime
 from enum import Enum
 
+from pricing import DEFAULT_PRICING, PriceBreakdown, PricingStrategy, get_pricing
+
 SECONDS_IN_DAY = 24 * 60 * 60
 MIN_DAYS = 1
 MAX_DAYS = 30
@@ -211,12 +213,19 @@ class Tariff:
     """Тариф зберігання для певного розміру комірки."""
 
     def __init__(self, cell_size: CellSize | str, price_per_day: float,
-                 overdue_rate: float = 1.5, id: int | None = None) -> None:
+                 overdue_rate: float = 1.5, pricing: str = DEFAULT_PRICING,
+                 id: int | None = None) -> None:
         self.id = id
         self.cell_size = to_enum(CellSize, cell_size)
         self.price_per_day = float(price_per_day)
         self.overdue_rate = float(overdue_rate)
+        self.pricing = pricing
         self.validate()
+
+    @property
+    def strategy(self) -> PricingStrategy:
+        """Стратегія тарифікації (патерн Strategy, pricing.py)."""
+        return get_pricing(self.pricing)
 
     def validate(self) -> None:
         """Ціна за добу > 0, коефіцієнт прострочення ≥ 1 (BR-10)."""
@@ -224,28 +233,23 @@ class Tariff:
             raise DomainError("Ціна за добу має бути більшою за 0.")
         if not math.isfinite(self.overdue_rate) or self.overdue_rate < 1:
             raise DomainError("Коефіцієнт прострочення не може бути меншим за 1.")
+        try:
+            get_pricing(self.pricing)
+        except ValueError as error:
+            raise DomainError(str(error)) from None
 
     def calculate(self, planned_days: int, actual_days: int) -> float:
-        """Вартість зберігання за формулою BR-05."""
-        return calculate_price(self.price_per_day, self.overdue_rate,
-                               planned_days, actual_days)
+        """Вартість зберігання: формулу визначає обрана стратегія."""
+        return self.strategy.calculate(self.price_per_day, self.overdue_rate,
+                                       planned_days, actual_days).total
+
+    def prepaid(self, planned_days: int) -> float:
+        """Сума до сплати під час розміщення за planned_days діб."""
+        return self.strategy.prepaid(self.price_per_day, self.overdue_rate, planned_days)
 
     def __str__(self) -> str:
         return (f"Розмір {self.cell_size.value}: {self.price_per_day:.2f} грн/доба, "
-                f"прострочення ×{self.overdue_rate:g}")
-
-
-def calculate_price(price_per_day: float, overdue_rate: float,
-                    planned_days: int, actual_days: int) -> float:
-    """
-    Вартість = ціна × min(фактичні, оплачені) +
-               ціна × коефіцієнт × доби понад оплачений термін.
-    Мінімальна оплата становить 1 добу.
-    """
-    actual_days = max(MIN_DAYS, actual_days)
-    regular = min(actual_days, planned_days)
-    overdue = max(0, actual_days - planned_days)
-    return round(price_per_day * regular + price_per_day * overdue_rate * overdue, 2)
+                f"прострочення ×{self.overdue_rate:g}, тарифікація «{self.strategy.title}»")
 
 
 # --------------------------------------------------------------------------
@@ -262,6 +266,7 @@ class Storage:
                  returned_at: datetime | None = None,
                  total_price: float | None = None,
                  status: StorageStatus | str = StorageStatus.ACTIVE,
+                 pricing: str = DEFAULT_PRICING,
                  id: int | None = None) -> None:
         if not MIN_DAYS <= planned_days <= MAX_DAYS:
             raise DomainError(f"Термін зберігання має бути від {MIN_DAYS} до {MAX_DAYS} діб.")
@@ -277,6 +282,7 @@ class Storage:
         self.returned_at = returned_at
         self.total_price = total_price
         self.status = to_enum(StorageStatus, status)
+        self.pricing = pricing          # ключ стратегії, зафіксований під час розміщення
 
     @staticmethod
     def generate_code() -> str:
@@ -312,10 +318,23 @@ class Storage:
             raise DomainError("Оплачений термін ще не минув, розміщення не прострочене.")
         self.change_status(StorageStatus.OVERDUE)
 
+    @property
+    def strategy(self) -> PricingStrategy:
+        """Стратегія тарифікації, зафіксована під час розміщення."""
+        return get_pricing(self.pricing)
+
+    def price_breakdown(self, now: datetime) -> PriceBreakdown:
+        """Деталізація вартості на момент now (делегується стратегії)."""
+        return self.strategy.calculate(self.price_per_day, self.overdue_rate,
+                                       self.planned_days, self.actual_days(now))
+
     def calculate_price(self, now: datetime) -> float:
-        """Вартість на момент now за ціною, зафіксованою під час розміщення."""
-        return calculate_price(self.price_per_day, self.overdue_rate,
-                               self.planned_days, self.actual_days(now))
+        """Вартість на момент now за ціною і стратегією, зафіксованими під час розміщення."""
+        return self.price_breakdown(now).total
+
+    def prepaid(self) -> float:
+        """Сума, сплачена під час розміщення за оплачений термін."""
+        return self.strategy.prepaid(self.price_per_day, self.overdue_rate, self.planned_days)
 
     def check_code(self, code: str) -> bool:
         """Перевіряє код доступу (BR-04)."""

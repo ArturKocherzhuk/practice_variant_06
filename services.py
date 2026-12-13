@@ -5,6 +5,9 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
+Патерн «Стратегія» (день 14): вартість зберігання рахує стратегія тарифікації
+(pricing.py), обрана для тарифу і зафіксована в розміщенні (storages.pricing).
+
 Пошук, фільтрація, сортування (день 13): методи ClientService.find(),
 CellService.search(), StorageService.search() будують параметризовані
 SQL-запити з WHERE / LIKE / ORDER BY; пошук без урахування регістру через
@@ -32,6 +35,7 @@ from datetime import date, datetime, timedelta
 
 import validators as v
 from database import Database, like_pattern
+from pricing import PRICING_STRATEGIES, PriceBreakdown
 from models import (
     Cell,
     CellSize,
@@ -45,7 +49,6 @@ from models import (
     OperationType,
     StorageStatus,
     Tariff,
-    calculate_price,
     to_enum,
 )
 
@@ -117,7 +120,7 @@ def row_to_cell(row: sqlite3.Row) -> Cell:
 
 def row_to_tariff(row: sqlite3.Row) -> Tariff:
     return Tariff(row["cell_size"], row["price_per_day"], row["overdue_rate"],
-                  id=row["id"])
+                  row["pricing"], id=row["id"])
 
 
 def row_to_storage(row: sqlite3.Row) -> Storage:
@@ -133,6 +136,7 @@ def row_to_storage(row: sqlite3.Row) -> Storage:
         returned_at=parse_datetime(row["returned_at"]),
         total_price=row["total_price"],
         status=row["status"],
+        pricing=row["pricing"],
         id=row["id"],
     )
 
@@ -449,18 +453,23 @@ class TariffService:
             "WHEN 'S' THEN 1 WHEN 'M' THEN 2 ELSE 3 END")
         return [row_to_tariff(r) for r in rows]
 
-    def set_tariff(self, size: str, price_per_day: float, overdue_rate: float) -> Tariff:
+    def set_tariff(self, size: str, price_per_day: float, overdue_rate: float,
+                   pricing: str | None = None) -> Tariff:
         """
-        Змінює тариф для розміру (UPDATE). Діє лише на нові розміщення:
-        у вже створених розміщеннях ціна зафіксована (US-04).
+        Змінює тариф для розміру (UPDATE): ціну, коефіцієнт і стратегію
+        тарифікації (pricing — ключ з PRICING_STRATEGIES; None — без змін).
+        Діє лише на нові розміщення: у вже створених розміщеннях ціна і
+        стратегія зафіксовані (US-04).
         """
+        current = self.get(size)
+        if pricing is not None and pricing not in PRICING_STRATEGIES:
+            raise v.ValidationError(f"Невідомий тип тарифікації «{pricing}».")
         tariff = Tariff(v.validate_size(size), v.validate_price(price_per_day),
-                        v.validate_rate(overdue_rate))
-        current = self.get(tariff.cell_size.value)
-        tariff.id = current.id
+                        v.validate_rate(overdue_rate), pricing or current.pricing,
+                        id=current.id)
         self.db.execute(
-            "UPDATE tariffs SET price_per_day = ?, overdue_rate = ? WHERE id = ?",
-            (tariff.price_per_day, tariff.overdue_rate, tariff.id),
+            "UPDATE tariffs SET price_per_day = ?, overdue_rate = ?, pricing = ? WHERE id = ?",
+            (tariff.price_per_day, tariff.overdue_rate, tariff.pricing, tariff.id),
         )
         return tariff
 
@@ -492,9 +501,8 @@ class PlacementQuote:
 
     @property
     def amount(self) -> float:
-        """Сума за оплачений термін за поточним тарифом."""
-        return calculate_price(self.tariff.price_per_day, self.tariff.overdue_rate,
-                               self.days, self.days)
+        """Сума за оплачений термін за поточним тарифом і його стратегією."""
+        return self.tariff.prepaid(self.days)
 
 
 @dataclass
@@ -505,13 +513,15 @@ class IssueQuote:
     client_name: str
     cell_number: str
     actual_days: int
-    overdue_days: int
-    regular_amount: float
-    overdue_amount: float
+    price: PriceBreakdown          # результат роботи стратегії тарифікації
+
+    @property
+    def overdue_days(self) -> int:
+        return self.price.overdue_days
 
     @property
     def total(self) -> float:
-        return round(self.regular_amount + self.overdue_amount, 2)
+        return self.price.total
 
 
 class StorageService:
@@ -554,17 +564,17 @@ class StorageService:
         cell = offer.cell
         storage = Storage(offer.client.id, cell.id, offer.days, offer.tariff.price_per_day,
                           offer.tariff.overdue_rate, description=v.validate_description(description),
-                          placed_at=now)
+                          placed_at=now, pricing=offer.tariff.pricing)
         cell.occupy()
         with self.db.transaction():
             storage.id = self.db.execute(
                 "INSERT INTO storages (client_id, cell_id, access_code, description, "
-                "placed_at, planned_days, price_per_day, overdue_rate, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "placed_at, planned_days, price_per_day, overdue_rate, status, pricing) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (storage.client_id, storage.cell_id, storage.access_code,
                  storage.description, format_datetime(storage.placed_at),
                  storage.planned_days, storage.price_per_day, storage.overdue_rate,
-                 storage.status.value),
+                 storage.status.value, storage.pricing),
             )
             changed = self.db.execute(
                 "UPDATE cells SET status = ? WHERE id = ? AND status = ?",
@@ -620,12 +630,8 @@ class StorageService:
             self._reject(storage.id, storage.client_id, storage.cell_id, "невірний код доступу")
             raise DomainError("Невірний номер квитанції або код доступу.")
 
-        actual = storage.actual_days(now)
-        overdue = storage.overdue_days(now)
-        regular = round(storage.price_per_day * min(actual, storage.planned_days), 2)
-        overdue_amount = round(storage.price_per_day * storage.overdue_rate * overdue, 2)
         return IssueQuote(storage, row["client_name"], row["cell_number"],
-                          actual, overdue, regular, overdue_amount)
+                          storage.actual_days(now), storage.price_breakdown(now))
 
     def issue(self, storage_id: int, code: str, now: datetime | None = None) -> Storage:
         """

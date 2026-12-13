@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS tariffs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     cell_size     TEXT    NOT NULL UNIQUE CHECK (cell_size IN ('S', 'M', 'L')),
     price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
-    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1)
+    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1),
+    pricing       TEXT    NOT NULL DEFAULT 'standard'
+                          CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))
 );
 
 CREATE TABLE IF NOT EXISTS cells (
@@ -61,7 +63,9 @@ CREATE TABLE IF NOT EXISTS storages (
     returned_at   TEXT,
     total_price   REAL,
     status        TEXT    NOT NULL DEFAULT 'Активне'
-                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване'))
+                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване')),
+    pricing       TEXT    NOT NULL DEFAULT 'standard'
+                          CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))
 );
 
 -- Історія операцій (BR-14). storage_id без зовнішнього ключа:
@@ -96,6 +100,15 @@ CREATE INDEX IF NOT EXISTS ix_storages_status ON storages (status);
 MIGRATIONS = {
     "storages": "'Прострочене'",
     "operations": "'Прострочення'",
+}
+
+# Колонки, додані в пізніших версіях (день 14: стратегія тарифікації).
+# Для наявної БД додаються через ALTER TABLE ... ADD COLUMN.
+ADDED_COLUMNS = {
+    ("tariffs", "pricing"): "TEXT NOT NULL DEFAULT 'standard' "
+                            "CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))",
+    ("storages", "pricing"): "TEXT NOT NULL DEFAULT 'standard' "
+                             "CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))",
 }
 
 
@@ -195,16 +208,24 @@ class Database:
                 continue
             new_sql = _create_table_sql(table).replace(
                 f"CREATE TABLE IF NOT EXISTS {table} (", f"CREATE TABLE {table}_new (")
+            columns = ", ".join(r[1] for r in conn.execute(f"PRAGMA table_info({table})"))
             conn.execute("PRAGMA foreign_keys = OFF")
             conn.executescript(
                 "BEGIN;"
                 f"{new_sql}"
-                f"INSERT INTO {table}_new SELECT * FROM {table};"
+                f"INSERT INTO {table}_new ({columns}) SELECT {columns} FROM {table};"
                 f"DROP TABLE {table};"
                 f"ALTER TABLE {table}_new RENAME TO {table};"
                 "COMMIT;"
             )
             conn.execute("PRAGMA foreign_keys = ON")
+        for (table, column), definition in ADDED_COLUMNS.items():
+            exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                  (table,)).fetchone()
+            columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if exists and column not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                conn.commit()
 
     # ---------- запити ----------
 

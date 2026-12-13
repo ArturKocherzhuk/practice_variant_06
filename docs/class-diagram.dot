@@ -46,8 +46,8 @@ digraph ClassDiagram {
     IssueQuote [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><I>«dataclass»</I><BR/><B>IssueQuote</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ storage: Storage<BR/>+ client_name: str<BR/>+ cell_number: str<BR/>+ actual_days: int<BR/>+ overdue_days: int<BR/>+ regular_amount: float<BR/>+ overdue_amount: float</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ total: float  «property»</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ storage: Storage<BR/>+ client_name: str<BR/>+ cell_number: str<BR/>+ actual_days: int<BR/>+ price: PriceBreakdown</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ overdue_days: int  «property»<BR/>+ total: float  «property»</TD></TR>
 </TABLE>>];
 
     // ---------- Класи предметної області ----------
@@ -68,15 +68,15 @@ digraph ClassDiagram {
     Tariff [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Tariff</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- cell_size: CellSize<BR/>- price_per_day: float<BR/>- overdue_rate: float</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ validate(): None<BR/>+ calculate(planned_days: int, actual_days: int): float<BR/>+ __str__(): str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- cell_size: CellSize<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- pricing: str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ validate(): None<BR/>+ strategy: PricingStrategy  «property»<BR/>+ calculate(planned_days: int, actual_days: int): float<BR/>+ prepaid(planned_days: int): float<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     Storage [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Storage</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_open: bool  «property»<BR/>+ is_overdue(now: datetime): bool<BR/>+ change_status(target: StorageStatus): None<BR/>+ mark_overdue(now: datetime): None<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ calculate_price(now: datetime): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ cancel(now: datetime): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus<BR/>- pricing: str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_open: bool  «property»<BR/>+ is_overdue(now: datetime): bool<BR/>+ change_status(target: StorageStatus): None<BR/>+ mark_overdue(now: datetime): None<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ strategy: PricingStrategy  «property»<BR/>+ price_breakdown(now: datetime): PriceBreakdown<BR/>+ calculate_price(now: datetime): float<BR/>+ prepaid(): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ cancel(now: datetime): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     // ---------- Сервіси та доступ до даних ----------
@@ -105,7 +105,7 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>TariffService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ get(size): Tariff<BR/>+ list_all(): list[Tariff]<BR/>+ set_tariff(size, price, overdue_rate): Tariff</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ get(size): Tariff<BR/>+ list_all(): list[Tariff]<BR/>+ set_tariff(size, price, overdue_rate, pricing=None): Tariff</TD></TR>
 </TABLE>>];
 
     StorageService [label=<
@@ -129,12 +129,18 @@ digraph ClassDiagram {
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ amount: float  «property»</TD></TR>
 </TABLE>>];
 
+    PricingStrategy [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#fff8e6" COLOR="#8a6d1d">
+<TR><TD><I>«abstract» Strategy</I><BR/><B><I>PricingStrategy</I></B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ calculate(...): PriceBreakdown<BR/>+ prepaid(...): float<BR/>Нащадки: StandardPricing,<BR/>LongTermPricing, NoPenaltyPricing<BR/>(pricing.py, див. pattern-diagram.png)</TD></TR>
+</TABLE>>];
+
     // ---------- Розташування (рядки та порядок) ----------
-    { rank=same; OperationType; StorageStatus; CellStatus; CellSize; }
+    { rank=same; OperationType; StorageStatus; CellStatus; CellSize; PricingStrategy; }
     { rank=same; Operation; Client; Storage; Cell; Tariff; }
     { rank=same; HistoryService; ClientService; StorageService; ReportService; CellService; TariffService; }
     { rank=same; Database; PlacementQuote; IssueQuote; }
-    OperationType -> StorageStatus -> CellStatus -> CellSize [style=invis];
+    OperationType -> StorageStatus -> CellStatus -> CellSize -> PricingStrategy [style=invis];
     OperationType -> Operation [style=invis];
     Operation -> Client [style=invis];
     HistoryService -> ClientService [style=invis];
@@ -162,6 +168,8 @@ digraph ClassDiagram {
     Cell    -> CellStatus    [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
     Cell    -> CellSize      [style=dashed, arrowhead=vee, constraint=false, xlabel="«use»"];
     Tariff  -> CellSize      [style=dashed, arrowhead=vee, constraint=false];
+    Tariff  -> PricingStrategy [arrowhead=vee, constraint=false, xlabel="strategy"];
+    Storage -> PricingStrategy [arrowhead=vee, constraint=false];
 
     // ---------- Залежності сервісів ----------
     ClientService  -> Client  [style=dashed, arrowhead=vee, constraint=false];

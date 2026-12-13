@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS tariffs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     cell_size     TEXT    NOT NULL UNIQUE CHECK (cell_size IN ('S', 'M', 'L')),
     price_per_day REAL    NOT NULL CHECK (price_per_day > 0),
-    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1)
+    overdue_rate  REAL    NOT NULL DEFAULT 1.5 CHECK (overdue_rate >= 1),
+    pricing       TEXT    NOT NULL DEFAULT 'standard'
+                          CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))
 );
 
 CREATE TABLE IF NOT EXISTS cells (
@@ -42,7 +44,9 @@ CREATE TABLE IF NOT EXISTS storages (
     returned_at   TEXT,
     total_price   REAL,
     status        TEXT    NOT NULL DEFAULT 'Активне'
-                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване'))
+                          CHECK (status IN ('Активне', 'Прострочене', 'Завершене', 'Скасоване')),
+    pricing       TEXT    NOT NULL DEFAULT 'standard'
+                          CHECK (pricing IN ('standard', 'long_term', 'no_penalty'))
 );
 
 -- Історія операцій (BR-14). storage_id без зовнішнього ключа:

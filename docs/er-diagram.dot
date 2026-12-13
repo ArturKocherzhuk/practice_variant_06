@@ -21,6 +21,7 @@ digraph ER {
 <TR><TD PORT="size">UQ</TD><TD ALIGN="LEFT">cell_size</TD><TD ALIGN="LEFT">TEXT NOT NULL CHECK (S, M, L)</TD></TR>
 <TR><TD></TD><TD ALIGN="LEFT">price_per_day</TD><TD ALIGN="LEFT">REAL NOT NULL CHECK (&gt; 0)</TD></TR>
 <TR><TD></TD><TD ALIGN="LEFT">overdue_rate</TD><TD ALIGN="LEFT">REAL NOT NULL DEFAULT 1.5 CHECK (&gt;= 1)</TD></TR>
+<TR><TD></TD><TD ALIGN="LEFT">pricing</TD><TD ALIGN="LEFT">TEXT NOT NULL DEFAULT 'standard'</TD></TR>
 </TABLE>>];
 
     cells [label=<
@@ -48,6 +49,7 @@ digraph ER {
 <TR><TD></TD><TD ALIGN="LEFT">returned_at</TD><TD ALIGN="LEFT">TEXT</TD></TR>
 <TR><TD></TD><TD ALIGN="LEFT">total_price</TD><TD ALIGN="LEFT">REAL</TD></TR>
 <TR><TD></TD><TD ALIGN="LEFT">status</TD><TD ALIGN="LEFT">TEXT NOT NULL DEFAULT 'Активне'</TD></TR>
+<TR><TD></TD><TD ALIGN="LEFT">pricing</TD><TD ALIGN="LEFT">TEXT NOT NULL DEFAULT 'standard'</TD></TR>
 </TABLE>>];
 
     operations [label=<
