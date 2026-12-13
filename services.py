@@ -5,6 +5,9 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
+Валідація (день 12): усі дані, що потрапляють у БД, перевіряються функціями
+validators.py; обмеження SQLite (UNIQUE, FK, CHECK) — останній рівень захисту.
+
 Стан реалізації (день 11): стани комірок і розміщень із перевіркою
 переходів за таблицями CELL_TRANSITIONS і STORAGE_TRANSITIONS (models.py),
 стан зберігається в SQLite; автоматичний перехід «Активне → Прострочене».
@@ -22,6 +25,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
 
+import validators as v
 from database import Database
 from models import (
     Cell,
@@ -31,8 +35,6 @@ from models import (
     DomainError,
     Storage,
     CANCEL_WINDOW_MINUTES,
-    MAX_DAYS,
-    MIN_DAYS,
     OPEN_STORAGE_STATUSES,
     Operation,
     OperationType,
@@ -162,7 +164,8 @@ class ClientService:
 
     def add(self, full_name: str, phone: str, document: str) -> Client:
         """Реєструє клієнта (INSERT). Телефон має бути унікальним (BR-09)."""
-        client = Client(full_name, phone, document)
+        client = Client(v.validate_full_name(full_name), v.normalize_phone(phone),
+                        v.validate_document(document))
         if self.db.fetch_one("SELECT id FROM clients WHERE phone = ?", (client.phone,)):
             raise DomainError(f"Клієнт з телефоном {client.phone} уже зареєстрований.")
         client.id = self.db.execute(
@@ -182,9 +185,10 @@ class ClientService:
 
     def get_by_phone(self, phone: str) -> Client:
         """Повертає клієнта за телефоном (SELECT)."""
-        row = self.db.fetch_one("SELECT * FROM clients WHERE phone = ?", (phone.strip(),))
+        phone = v.normalize_phone(phone)
+        row = self.db.fetch_one("SELECT * FROM clients WHERE phone = ?", (phone,))
         if row is None:
-            raise DomainError(f"Клієнта з телефоном {phone.strip()} не знайдено.")
+            raise DomainError(f"Клієнта з телефоном {phone} не знайдено.")
         return row_to_client(row)
 
     def list_all(self) -> list[Client]:
@@ -196,6 +200,9 @@ class ClientService:
 
     def update(self, client: Client) -> None:
         """Зберігає змінені ПІБ, телефон і документ клієнта (UPDATE)."""
+        client.full_name = v.validate_full_name(client.full_name)
+        client.phone = v.normalize_phone(client.phone)
+        client.document = v.validate_document(client.document)
         client.validate()
         if self.db.fetch_one("SELECT id FROM clients WHERE phone = ? AND id <> ?",
                              (client.phone, client.id)):
@@ -243,7 +250,8 @@ class CellService:
 
     def add(self, number: str, size: str, location: str) -> Cell:
         """Додає комірку (INSERT). Номер має бути унікальним (BR-09)."""
-        cell = Cell(number, size, CellStatus.FREE, location)
+        cell = Cell(v.validate_cell_number(number), v.validate_size(size), CellStatus.FREE,
+                    v.validate_location(location))
         if self.db.fetch_one("SELECT id FROM cells WHERE number = ?", (cell.number,)):
             raise DomainError(f"Комірка з номером {cell.number} вже існує.")
         cell.id = self.db.execute(
@@ -261,10 +269,10 @@ class CellService:
 
     def get_by_number(self, number: str) -> Cell:
         """Повертає комірку за номером (SELECT)."""
-        row = self.db.fetch_one("SELECT * FROM cells WHERE number = ?",
-                                (number.strip().upper(),))
+        number = v.validate_cell_number(number)
+        row = self.db.fetch_one("SELECT * FROM cells WHERE number = ?", (number,))
         if row is None:
-            raise DomainError(f"Комірку {number.strip().upper()} не знайдено.")
+            raise DomainError(f"Комірку {number} не знайдено.")
         return row_to_cell(row)
 
     def list_all(self) -> list[Cell]:
@@ -289,6 +297,8 @@ class CellService:
         Зберігає змінені номер, розмір і розташування (UPDATE).
         Зайняту комірку редагувати не можна (BR-07).
         """
+        cell.number = v.validate_cell_number(cell.number)
+        cell.location = v.validate_location(cell.location)
         current = self.get(cell.id)
         if not current.can_be_changed():
             raise DomainError("Комірка зайнята, редагувати її неможливо.")
@@ -367,7 +377,8 @@ class TariffService:
         Змінює тариф для розміру (UPDATE). Діє лише на нові розміщення:
         у вже створених розміщеннях ціна зафіксована (US-04).
         """
-        tariff = Tariff(size.strip().upper(), price_per_day, overdue_rate)
+        tariff = Tariff(v.validate_size(size), v.validate_price(price_per_day),
+                        v.validate_rate(overdue_rate))
         current = self.get(tariff.cell_size.value)
         tariff.id = current.id
         self.db.execute(
@@ -441,8 +452,8 @@ class StorageService:
         Крок 1 бізнес-процесу «Розміщення речей»: перевіряє передумови
         і підбирає комірку, нічого не змінюючи в БД.
         """
-        if not MIN_DAYS <= days <= MAX_DAYS:
-            raise DomainError(f"Термін зберігання має бути від {MIN_DAYS} до {MAX_DAYS} діб.")
+        days = v.validate_days(days)
+        size = v.validate_size(size)
         row = self.db.fetch_one("SELECT * FROM clients WHERE id = ?", (client_id,))
         if row is None:
             raise DomainError(f"Клієнта з ID {client_id} не знайдено.")
@@ -463,8 +474,8 @@ class StorageService:
         """
         offer = self.quote(client_id, size, days)
         cell = offer.cell
-        storage = Storage(offer.client.id, cell.id, days, offer.tariff.price_per_day,
-                          offer.tariff.overdue_rate, description=description)
+        storage = Storage(offer.client.id, cell.id, offer.days, offer.tariff.price_per_day,
+                          offer.tariff.overdue_rate, description=v.validate_description(description))
         cell.occupy()
         with self.db.transaction():
             storage.id = self.db.execute(
@@ -505,6 +516,8 @@ class StorageService:
         про відхилену спробу.
         """
         now = now or now_seconds()
+        storage_id = v.validate_id(storage_id, "Номер квитанції")
+        code = v.validate_access_code(code)
         self.refresh_overdue(now)
         row = self.db.fetch_one(
             "SELECT s.*, c.full_name AS client_name, k.number AS cell_number "
@@ -581,7 +594,7 @@ class StorageService:
         storage = self.get(storage_id)
         if not storage.is_open:
             raise DomainError(f"Розміщення в стані «{storage.status.value}» змінювати не можна.")
-        storage.description = description.strip()
+        storage.description = v.validate_description(description)
         self.db.execute("UPDATE storages SET description = ? WHERE id = ?",
                         (storage.description, storage.id))
         return storage

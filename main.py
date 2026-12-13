@@ -8,8 +8,11 @@
 
 from __future__ import annotations
 
-from typing import Callable, Sequence
+import traceback
+from pathlib import Path
+from typing import Callable, Sequence, TypeVar
 
+import validators as v
 from database import Database, DatabaseError
 from models import (
     CANCEL_WINDOW_MINUTES,
@@ -35,10 +38,14 @@ from services import (
     TariffService,
 )
 
+from validators import ValidationError
+
+T = TypeVar("T")
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 LINE = "=" * 50
+ERROR_LOG = Path(__file__).with_name("errors.log")
 
 
 def show_header() -> None:
@@ -54,89 +61,61 @@ def show_header() -> None:
 # Допоміжні функції введення та виведення
 # --------------------------------------------------------------------------
 
-def ask_text(prompt: str, required: bool = True) -> str:
-    """Запитує рядок. Обов'язкове поле не може бути порожнім."""
+def ask(prompt: str, validator: Callable[[str], T], default: T | None = None,
+        allow_empty: bool = False) -> T:
+    """
+    Запитує значення, доки validator не прийме його. Повідомлення ValidationError
+    показується користувачу, і поле запитується повторно — програма не зупиняється.
+    Enter залишає default (якщо задано) або повертає порожній рядок (allow_empty).
+    """
     while True:
-        value = input(prompt).strip()
-        if value or not required:
-            return value
-        print("Поле не може бути порожнім.")
-
-
-def ask_int(prompt: str, minimum: int | None = None, maximum: int | None = None) -> int:
-    """Запитує ціле число в заданих межах, доки не буде введено правильне значення."""
-    while True:
-        raw = input(prompt).strip()
+        raw = input(prompt)
+        if not raw.strip():
+            if default is not None:
+                return default
+            if allow_empty:
+                return ""  # type: ignore[return-value]
         try:
-            value = int(raw)
-        except ValueError:
-            print("Введіть ціле число.")
-            continue
-        if minimum is not None and value < minimum:
-            print(f"Число має бути не меншим за {minimum}." if maximum is None
-                  else f"Число має бути від {minimum} до {maximum}.")
-            continue
-        if maximum is not None and value > maximum:
-            print(f"Число має бути від {minimum} до {maximum}." if minimum is not None
-                  else f"Число має бути не більшим за {maximum}.")
-            continue
-        return value
+            return validator(raw)
+        except ValidationError as error:
+            print(f"  ✗ {error}")
+
+
+def ask_text(prompt: str, required: bool = True, max_length: int = 200) -> str:
+    """Запитує довільний рядок з перевіркою довжини."""
+    return ask(prompt, lambda raw: v.clean_text(raw, "Значення", max_length, required),
+               allow_empty=not required)
+
+
+def ask_int(prompt: str, minimum: int | None = 1, maximum: int | None = None) -> int:
+    """Запитує ціле число в межах; за замовчуванням — ID від 1 до максимуму SQLite."""
+    maximum = v.MAX_SQLITE_INTEGER if maximum is None else maximum
+    return ask(prompt, lambda raw: v.parse_int(raw, "Число", minimum, maximum))
 
 
 def ask_phone(prompt: str = "Телефон (+380XXXXXXXXX): ") -> str:
-    """Запитує телефон, доки він не матиме формат +380XXXXXXXXX."""
-    while True:
-        value = input(prompt).strip()
-        if Client.is_valid_phone(value):
-            return value
-        print("Телефон має бути у форматі +380XXXXXXXXX, наприклад +380671234567.")
+    return ask(prompt, v.normalize_phone)
 
 
-def ask_edit(label: str, current: str) -> str:
-    """Запитує нове значення поля. Enter залишає поточне значення."""
-    value = input(f"{label} [{current or '—'}]: ").strip()
-    return value or current
+def ask_size(prompt: str = "Розмір комірки (S, M, L): ") -> str:
+    return ask(prompt, v.validate_size)
 
 
-def ask_float(label: str, current: float, minimum: float | None = None,
-              minimum_exclusive: float | None = None) -> float:
-    """Запитує дійсне число. Enter залишає поточне значення."""
-    while True:
-        raw = input(f"{label} [{current:g}]: ").strip().replace(",", ".")
-        if not raw:
-            return current
-        try:
-            value = float(raw)
-        except ValueError:
-            print("Введіть число, наприклад 55 або 55.5.")
-            continue
-        if minimum_exclusive is not None and value <= minimum_exclusive:
-            print(f"Значення має бути більшим за {minimum_exclusive:g}.")
-            continue
-        if minimum is not None and value < minimum:
-            print(f"Значення не може бути меншим за {minimum:g}.")
-            continue
-        return value
+def ask_edit(label: str, current, validator: Callable[[str], T]) -> T:
+    """Запитує нове значення поля з перевіркою. Enter залишає поточне значення."""
+    shown = f"{current:g}" if isinstance(current, float) else (current or "—")
+    return ask(f"{label} [{shown}]: ", validator, default=current)
 
 
 def confirm(question: str) -> bool:
-    """Підтвердження дії: так / ні."""
+    """Підтвердження дії: так / ні (Enter — ні)."""
     while True:
         answer = input(f"{question} (так/ні): ").strip().lower()
         if answer in ("так", "т", "yes", "y"):
             return True
         if answer in ("ні", "н", "no", "n", ""):
             return False
-        print("Введіть «так» або «ні».")
-
-
-def ask_size(prompt: str = "Розмір комірки (S, M, L): ") -> str:
-    """Запитує розмір комірки."""
-    while True:
-        value = input(prompt).strip().upper()
-        if value in ("S", "M", "L"):
-            return value
-        print("Допустимі розміри: S, M, L.")
+        print("  ✗ Введіть «так» або «ні».")
 
 
 def print_table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> None:
@@ -250,6 +229,11 @@ class ConsoleApp:
                 print(f"Помилка: {error}")
             except (KeyboardInterrupt, EOFError):
                 print("\nОперацію скасовано.")
+            except Exception as error:  # останній рубіж: програма не завершується аварійно
+                print(f"Неочікувана помилка: {error.__class__.__name__}: {error}")
+                print("Операцію перервано, незбережені зміни скасовано. Програма продовжує роботу.")
+                with open(ERROR_LOG, "a", encoding="utf-8") as log:
+                    log.write(traceback.format_exc() + "\n")
 
         print("Роботу програми завершено. До побачення!")
 
@@ -292,9 +276,9 @@ class ConsoleApp:
     # ---------- 1. Клієнти ----------
 
     def register_client(self) -> None:
-        full_name = ask_text("ПІБ: ")
+        full_name = ask("ПІБ: ", v.validate_full_name)
         phone = ask_phone()
-        document = ask_text("Документ (Enter — пропустити): ", required=False)
+        document = ask("Документ (Enter — пропустити): ", v.validate_document, allow_empty=True)
         client = self.clients.add(full_name, phone, document)
         print(f"Клієнта зареєстровано. ID: {client.id}")
         print(client)
@@ -317,13 +301,9 @@ class ConsoleApp:
         client = self.clients.get(ask_int("ID клієнта для редагування: ", 1))
         print(f"Поточні дані: {client}")
         print("Введіть нові значення (Enter — залишити поточне).")
-        full_name = ask_edit("ПІБ", client.full_name)
-        while True:
-            phone = ask_edit("Телефон", client.phone)
-            if Client.is_valid_phone(phone):
-                break
-            print("Телефон має бути у форматі +380XXXXXXXXX.")
-        document = ask_edit("Документ", client.document)
+        full_name = ask_edit("ПІБ", client.full_name, v.validate_full_name)
+        phone = ask_edit("Телефон", client.phone, v.normalize_phone)
+        document = ask_edit("Документ", client.document, v.validate_document)
         client.update(full_name, phone, document)
         self.clients.update(client)
         print("Дані клієнта збережено:")
@@ -350,20 +330,23 @@ class ConsoleApp:
         })
 
     def add_cell(self) -> None:
-        number = ask_text("Номер комірки (наприклад, A-01): ")
+        number = ask("Номер комірки (наприклад, A-01): ", v.validate_cell_number)
         size = ask_size()
-        location = ask_text("Розташування (Enter — пропустити): ", required=False)
+        location = ask("Розташування (Enter — пропустити): ", v.validate_location,
+                       allow_empty=True)
         cell = self.cells.add(number, size, location)
         print(f"Комірку додано. ID: {cell.id}")
         print(cell)
 
     def show_cell_by_number(self) -> None:
-        print(self.cells.get_by_number(ask_text("Номер комірки: ")))
+        print(self.cells.get_by_number(ask("Номер комірки: ", v.validate_cell_number)))
 
     def find_cell(self, prompt: str) -> Cell:
         """Знаходить комірку за ID (число) або за номером (наприклад, A-01)."""
-        key = ask_text(prompt)
-        return self.cells.get(int(key)) if key.isdigit() else self.cells.get_by_number(key)
+        key = ask_text(prompt, max_length=20)
+        if key.isdigit():
+            return self.cells.get(v.validate_id(key, "ID комірки"))
+        return self.cells.get_by_number(key)
 
     def edit_cell(self) -> None:
         cell = self.find_cell("ID або номер комірки для редагування: ")
@@ -372,9 +355,9 @@ class ConsoleApp:
             print("Комірка зайнята, редагувати її неможливо.")
             return
         print("Введіть нові значення (Enter — залишити поточне).")
-        number = ask_edit("Номер", cell.number)
-        size = ask_edit("Розмір (S, M, L)", cell.size.value).upper()
-        location = ask_edit("Розташування", cell.location)
+        number = ask_edit("Номер", cell.number, v.validate_cell_number)
+        size = ask_edit("Розмір (S, M, L)", cell.size.value, v.validate_size)
+        location = ask_edit("Розташування", cell.location, v.validate_location)
         updated = Cell(number, size, cell.status, location, id=cell.id)
         self.cells.update(updated)
         print("Дані комірки збережено:")
@@ -417,8 +400,8 @@ class ConsoleApp:
             return
         size = ask_size()
         current = self.tariffs.get(size)
-        price = ask_float("Ціна за добу, грн", current.price_per_day, minimum_exclusive=0)
-        rate = ask_float("Коефіцієнт прострочення", current.overdue_rate, minimum=1)
+        price = ask_edit("Ціна за добу, грн (0–10000)", current.price_per_day, v.validate_price)
+        rate = ask_edit("Коефіцієнт прострочення (1–5)", current.overdue_rate, v.validate_rate)
         tariff = self.tariffs.set_tariff(size, price, rate)
         print(f"Тариф збережено: {tariff}")
         print("Новий тариф діє для нових розміщень; ціна в уже оформлених квитанціях не змінюється.")
@@ -427,17 +410,21 @@ class ConsoleApp:
 
     def find_or_register_client(self) -> Client | None:
         """Передумова розміщення: клієнт зареєстрований. Якщо ні — пропонує реєстрацію."""
-        key = ask_text("ID або телефон клієнта: ")
+        key = ask_text("ID або телефон клієнта: ", max_length=30)
         try:
-            return (self.clients.get(int(key)) if key.isdigit()
+            return (self.clients.get(v.validate_id(key, "ID клієнта")) if key.isdigit()
                     else self.clients.get_by_phone(key))
         except DomainError as error:
             print(error)
             if not confirm("Зареєструвати нового клієнта?"):
                 return None
-            full_name = ask_text("ПІБ: ")
-            phone = key if Client.is_valid_phone(key) else ask_phone()
-            document = ask_text("Документ (Enter — пропустити): ", required=False)
+            full_name = ask("ПІБ: ", v.validate_full_name)
+            try:
+                phone = v.normalize_phone(key)
+            except ValidationError:
+                phone = ask_phone()
+            document = ask("Документ (Enter — пропустити): ", v.validate_document,
+                           allow_empty=True)
             client = self.clients.add(full_name, phone, document)
             print(f"Клієнта зареєстровано. ID: {client.id}")
             return client
@@ -450,7 +437,7 @@ class ConsoleApp:
             return
         print(f"Клієнт: {client.full_name}, {client.phone}")
         size = ask_size()
-        days = ask_int(f"Кількість діб ({MIN_DAYS}–{MAX_DAYS}): ", MIN_DAYS, MAX_DAYS)
+        days = ask(f"Кількість діб ({MIN_DAYS}–{MAX_DAYS}): ", v.validate_days)
 
         try:
             offer = self.storages.quote(client.id, size, days)
@@ -465,7 +452,8 @@ class ConsoleApp:
                 return
             offer = self.storages.quote(client.id, size, days)
 
-        description = ask_text("Опис речей (Enter — пропустити): ", required=False)
+        description = ask("Опис речей (до 200 символів, Enter — пропустити): ",
+                          v.validate_description, allow_empty=True)
         print("\nПеревірте дані розміщення:")
         print(f"  Клієнт:       {offer.client.full_name}")
         print(f"  Комірка:      {offer.cell.number} (розмір {offer.cell.size.value})")
@@ -494,8 +482,8 @@ class ConsoleApp:
 
     def issue_items(self) -> None:
         """Завершення бізнес-процесу: видача речей і розрахунок (UC-04)."""
-        storage_id = ask_int("Номер квитанції: ", 1)
-        code = ask_text("Код доступу: ")
+        storage_id = ask("Номер квитанції: ", lambda raw: v.validate_id(raw, "Номер квитанції"))
+        code = ask("Код доступу (6 цифр): ", v.validate_access_code)
         quote = self.storages.check_issue(storage_id, code)
         s = quote.storage
         print(f"\nКвитанція №{s.id}: {quote.client_name}, комірка {quote.cell_number}")
@@ -516,7 +504,7 @@ class ConsoleApp:
         print(f"Комірка {quote.cell_number} знову вільна.")
 
     def show_free_cells(self) -> None:
-        size = ask_text("Розмір (S, M, L або Enter — усі): ", required=False)
+        size = ask("Розмір (S, M, L або Enter — усі): ", v.validate_size, allow_empty=True)
         self.print_cells(self.cells.list_free(size or None), "Вільних комірок немає.")
 
     def show_storages(self) -> None:
@@ -581,7 +569,8 @@ class ConsoleApp:
     def edit_storage(self) -> None:
         storage = self.storages.get(ask_int("Номер квитанції: ", 1))
         print(f"Поточний опис: {storage.description or '—'}")
-        description = ask_text("Новий опис речей: ", required=False)
+        description = ask("Новий опис речей (до 200 символів): ", v.validate_description,
+                          allow_empty=True)
         storage = self.storages.update_description(storage.id, description)
         print(f"Опис збережено: {storage.description or '—'}")
 

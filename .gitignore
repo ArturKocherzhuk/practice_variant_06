@@ -6,3 +6,4 @@ venv/
 .vscode/
 *.db
 *.db-journal
+errors.log

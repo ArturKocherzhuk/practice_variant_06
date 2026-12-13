@@ -129,6 +129,7 @@
 | `TariffService` | `services.py` | Отримання й зміна тарифів |
 | `StorageService` | `services.py` | Розміщення речей, видача, розрахунок вартості, список і фільтрація розміщень, прострочені |
 | `ReportService` | `services.py` | Заповненість, виручка за період, прострочені розміщення |
+| `validators` (модуль функцій) | `validators.py` | Перевірка й нормалізація введених даних; кидає `ValidationError` (див. [`validation.md`](validation.md)) |
 | `HistoryService` | `services.py` | Запис і перегляд історії операцій (таблиця `operations`) |
 | `PlacementQuote`, `IssueQuote` | `services.py` | Результати попереднього розрахунку під час розміщення і видачі |
 

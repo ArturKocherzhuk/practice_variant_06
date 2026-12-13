@@ -220,9 +220,9 @@ class Tariff:
 
     def validate(self) -> None:
         """Ціна за добу > 0, коефіцієнт прострочення ≥ 1 (BR-10)."""
-        if self.price_per_day <= 0:
+        if not math.isfinite(self.price_per_day) or self.price_per_day <= 0:
             raise DomainError("Ціна за добу має бути більшою за 0.")
-        if self.overdue_rate < 1:
+        if not math.isfinite(self.overdue_rate) or self.overdue_rate < 1:
             raise DomainError("Коефіцієнт прострочення не може бути меншим за 1.")
 
     def calculate(self, planned_days: int, actual_days: int) -> float:

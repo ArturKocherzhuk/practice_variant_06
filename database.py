@@ -124,11 +124,16 @@ class Database:
         if self.connection is not None:
             return
         try:
-            self.connection = sqlite3.connect(self.path)
+            self.connection = sqlite3.connect(self.path, timeout=5)
+            self.connection.row_factory = sqlite3.Row
+            self.connection.execute("PRAGMA foreign_keys = ON")
+            self.connection.execute("SELECT name FROM sqlite_master LIMIT 1")
         except sqlite3.Error as error:
-            raise DatabaseError(f"Не вдалося відкрити базу даних: {error}") from error
-        self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA foreign_keys = ON")
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+            raise DatabaseError(f"Не вдалося відкрити базу даних «{self.path}»: "
+                                f"{self._error_message(error)}") from error
 
     def close(self) -> None:
         """Закриває підключення."""
@@ -159,7 +164,8 @@ class Database:
             conn.commit()
         except sqlite3.Error as error:
             conn.rollback()
-            raise DatabaseError(f"Не вдалося створити структуру бази даних: {error}") from error
+            raise DatabaseError("Не вдалося створити структуру бази даних: "
+                                f"{self._error_message(error)}") from error
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
@@ -198,10 +204,10 @@ class Database:
             if not self._in_transaction:
                 conn.rollback()
             raise DatabaseError(self._integrity_message(error)) from error
-        except sqlite3.Error as error:
+        except (sqlite3.Error, OverflowError) as error:
             if not self._in_transaction:
                 conn.rollback()
-            raise DatabaseError(f"Помилка бази даних: {error}") from error
+            raise DatabaseError(self._error_message(error)) from error
         if sql.lstrip().upper().startswith("INSERT"):
             return cursor.lastrowid
         return cursor.rowcount
@@ -230,15 +236,15 @@ class Database:
         """Повертає один рядок або None."""
         try:
             return self._conn().execute(sql, params).fetchone()
-        except sqlite3.Error as error:
-            raise DatabaseError(f"Помилка бази даних: {error}") from error
+        except (sqlite3.Error, OverflowError) as error:
+            raise DatabaseError(self._error_message(error)) from error
 
     def fetch_all(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         """Повертає всі рядки результату."""
         try:
             return self._conn().execute(sql, params).fetchall()
-        except sqlite3.Error as error:
-            raise DatabaseError(f"Помилка бази даних: {error}") from error
+        except (sqlite3.Error, OverflowError) as error:
+            raise DatabaseError(self._error_message(error)) from error
 
     # ---------- допоміжне ----------
 
@@ -247,13 +253,36 @@ class Database:
             self.connect()
         return self.connection
 
+    @classmethod
+    def _error_message(cls, error: Exception) -> str:
+        """Перетворює помилку SQLite на зрозуміле повідомлення."""
+        if isinstance(error, OverflowError):
+            return "Число завелике для збереження в базі даних."
+        if isinstance(error, sqlite3.IntegrityError):
+            return cls._integrity_message(error)
+        text = str(error).lower()
+        if "locked" in text or "busy" in text:
+            return "База даних зайнята іншою програмою. Закрийте її і спробуйте ще раз."
+        if "not a database" in text or "malformed" in text:
+            return "Файл бази даних пошкоджений або не є базою SQLite."
+        if "readonly" in text or "read-only" in text:
+            return "Немає дозволу на запис у файл бази даних."
+        if "disk" in text or "full" in text:
+            return "Помилка запису на диск (немає місця або доступу)."
+        if "unable to open" in text:
+            return "Не вдалося відкрити файл бази даних (перевірте шлях і права доступу)."
+        return f"Помилка бази даних: {error}"
+
     @staticmethod
     def _integrity_message(error: sqlite3.IntegrityError) -> str:
         text = str(error)
         if "UNIQUE" in text:
             return "Запис з такими даними вже існує."
         if "FOREIGN KEY" in text:
-            return "Операцію заборонено: є пов'язані записи."
+            return ("Порушено зв'язок між таблицями: запис посилається на неіснуючий "
+                    "об'єкт або на нього посилаються інші записи.")
+        if "NOT NULL" in text:
+            return "Не заповнено обов'язкове поле."
         if "CHECK" in text:
             return "Дані не відповідають обмеженням бази даних."
         return f"Порушено цілісність даних: {text}"
