@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import date, datetime
 
 from models import MAX_DAYS, MIN_DAYS, DomainError
 
@@ -128,6 +129,22 @@ def validate_access_code(value: str) -> str:
     if not ACCESS_CODE_PATTERN.match(text):
         raise ValidationError("Код доступу складається з 6 цифр.")
     return text
+
+
+def validate_search_text(value: str) -> str:
+    """Текст для пошуку: необов'язковий, до 50 символів."""
+    return clean_text(value, "Текст пошуку", 50)
+
+
+def parse_date(value: str, field: str = "Дата") -> date:
+    """Дата у форматі ДД.ММ.РРРР (або РРРР-ММ-ДД)."""
+    text = clean_text(value, field, 10, required=True)
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    raise ValidationError(f"Поле «{field}»: введіть існуючу дату у форматі ДД.ММ.РРРР.")
 
 
 # --------------------------------------------------------------------------

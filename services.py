@@ -5,6 +5,11 @@
 читають рядки з бази, перетворюють їх на об'єкти, викликають методи об'єктів
 і зберігають результат. Консольне меню працює лише із сервісами.
 
+Пошук, фільтрація, сортування (день 13): методи ClientService.find(),
+CellService.search(), StorageService.search() будують параметризовані
+SQL-запити з WHERE / LIKE / ORDER BY; пошук без урахування регістру через
+функцію py_lower() (database.py), поля сортування — лише з білого списку.
+
 Валідація (день 12): усі дані, що потрапляють у БД, перевіряються функціями
 validators.py; обмеження SQLite (UNIQUE, FK, CHECK) — останній рівень захисту.
 
@@ -23,10 +28,10 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import validators as v
-from database import Database
+from database import Database, like_pattern
 from models import (
     Cell,
     CellSize,
@@ -49,6 +54,36 @@ DATE_FORMAT = "%Y-%m-%d"
 SIZE_ORDER = ("S", "M", "L")
 OPEN_STATUS_VALUES = tuple(status.value for status in OPEN_STORAGE_STATUSES)
 OPEN_STATUS_SQL = "('Активне', 'Прострочене')"
+SIZE_SQL_ORDER = "CASE {col} WHEN 'S' THEN 1 WHEN 'M' THEN 2 ELSE 3 END"
+
+# Білі списки полів сортування: користувач обирає ключ, а в SQL потрапляє
+# лише заздалегідь написаний вираз (ORDER BY не можна передати параметром «?»).
+CLIENT_SORT = {
+    "full_name": ("ПІБ", "py_lower(full_name)"),
+    "registered_at": ("Дата реєстрації", "registered_at"),
+    "id": ("ID", "id"),
+}
+CELL_SORT = {
+    "number": ("Номер", "number"),
+    "size": ("Розмір", SIZE_SQL_ORDER.format(col="size")),
+    "status": ("Стан", "status"),
+}
+STORAGE_SORT = {
+    "placed_at": ("Дата розміщення", "s.placed_at"),
+    "id": ("Номер квитанції", "s.id"),
+    "client": ("ПІБ клієнта", "py_lower(c.full_name)"),
+    "cell": ("Номер комірки", "k.number"),
+    "days": ("Оплачені доби", "s.planned_days"),
+    "amount": ("Сума", "COALESCE(s.total_price, s.price_per_day * s.planned_days)"),
+}
+
+
+def order_by(sort_map: dict, sort_by: str, descending: bool, tie_breaker: str) -> str:
+    """Формує ORDER BY з білого списку; невідомий ключ — помилка, а не SQL-ін'єкція."""
+    if sort_by not in sort_map:
+        raise DomainError(f"Сортування за «{sort_by}» не підтримується.")
+    direction = "DESC" if descending else "ASC"
+    return f" ORDER BY {sort_map[sort_by][1]} {direction}, {tie_breaker} {direction}"
 
 
 class NotImplementedYet(NotImplementedError):
@@ -195,8 +230,26 @@ class ClientService:
         """Усі клієнти, відсортовані за ID (SELECT)."""
         return [row_to_client(r) for r in self.db.fetch_all("SELECT * FROM clients ORDER BY id")]
 
-    def find(self, text: str) -> list[Client]:
-        raise NotImplementedYet()
+    def find(self, text: str = "", sort_by: str = "full_name",
+             descending: bool = False) -> list[Client]:
+        """
+        Пошук клієнтів за частиною ПІБ, телефону або документа без урахування
+        регістру (SELECT ... WHERE py_lower(...) LIKE ? ... ORDER BY ...).
+        Порожній текст — усі клієнти.
+        """
+        text = v.validate_search_text(text)
+        sql, params = "SELECT * FROM clients", []
+        if text:
+            digits = "".join(ch for ch in text if ch.isdigit() or ch == "+")
+            conditions = ["py_lower(full_name) LIKE ? ESCAPE '\\'",
+                          "py_lower(document) LIKE ? ESCAPE '\\'"]
+            params += [like_pattern(text), like_pattern(text)]
+            if digits:
+                conditions.append("phone LIKE ? ESCAPE '\\'")
+                params.append(like_pattern(digits))
+            sql += " WHERE " + " OR ".join(conditions)
+        sql += order_by(CLIENT_SORT, sort_by, descending, "id")
+        return [row_to_client(r) for r in self.db.fetch_all(sql, tuple(params))]
 
     def update(self, client: Client) -> None:
         """Зберігає змінені ПІБ, телефон і документ клієнта (UPDATE)."""
@@ -291,6 +344,30 @@ class CellService:
                 "SELECT * FROM cells WHERE status = ? ORDER BY size, number",
                 (CellStatus.FREE.value,))
         return [row_to_cell(r) for r in rows]
+
+    def search(self, text: str = "", size: str | None = None, status: str | None = None,
+               sort_by: str = "number", descending: bool = False) -> list[Cell]:
+        """
+        Пошук комірок за частиною номера або розташування (без урахування регістру),
+        фільтри за розміром і станом, сортування — усе в одному SQL-запиті.
+        """
+        text = v.validate_search_text(text)
+        conditions, params = [], []
+        if text:
+            conditions.append("(py_lower(number) LIKE ? ESCAPE '\\' "
+                              "OR py_lower(location) LIKE ? ESCAPE '\\')")
+            params += [like_pattern(text), like_pattern(text)]
+        if size:
+            conditions.append("size = ?")
+            params.append(v.validate_size(size))
+        if status:
+            conditions.append("status = ?")
+            params.append(to_enum(CellStatus, status).value)
+        sql = "SELECT * FROM cells"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        sql += order_by(CELL_SORT, sort_by, descending, "number")
+        return [row_to_cell(r) for r in self.db.fetch_all(sql, tuple(params))]
 
     def update(self, cell: Cell) -> None:
         """
@@ -465,7 +542,8 @@ class StorageService:
                                   self._larger_free_sizes(tariff.cell_size.value))
         return PlacementQuote(client, free_cells[0], tariff, days)
 
-    def place(self, client_id: int, size: str, days: int, description: str) -> Storage:
+    def place(self, client_id: int, size: str, days: int, description: str,
+              now: datetime | None = None) -> Storage:
         """
         Крок 2 бізнес-процесу (UC-03): створює квитанцію (INSERT INTO storages)
         і позначає комірку зайнятою (UPDATE cells) в одній транзакції.
@@ -475,7 +553,8 @@ class StorageService:
         offer = self.quote(client_id, size, days)
         cell = offer.cell
         storage = Storage(offer.client.id, cell.id, offer.days, offer.tariff.price_per_day,
-                          offer.tariff.overdue_rate, description=v.validate_description(description))
+                          offer.tariff.overdue_rate, description=v.validate_description(description),
+                          placed_at=now)
         cell.occupy()
         with self.db.transaction():
             storage.id = self.db.execute(
@@ -668,15 +747,35 @@ class StorageService:
     def list_with_details(self, client_id: int | None = None,
                           statuses: tuple[str, ...] | None = None
                           ) -> list[tuple[Storage, str, str]]:
+        """Розміщення разом з ПІБ клієнта та номером комірки (від старих до нових)."""
+        return self.search(client_id=client_id, statuses=statuses)
+
+    def search(self, text: str = "", statuses: tuple[str, ...] | None = None,
+               size: str | None = None, date_from: date | None = None,
+               date_to: date | None = None, client_id: int | None = None,
+               sort_by: str = "placed_at", descending: bool = False
+               ) -> list[tuple[Storage, str, str]]:
         """
-        Розміщення разом з ПІБ клієнта та номером комірки.
-        SELECT з JOIN трьох пов'язаних таблиць: storages, clients, cells.
+        Пошук розміщень (SELECT з JOIN storages, clients, cells):
+          * text — частина ПІБ клієнта, телефону, номера комірки або опису речей
+            (без урахування регістру);
+          * statuses — фільтр за станом; size — за розміром комірки;
+          * date_from / date_to — період розміщення (включно);
+          * sort_by — ключ з STORAGE_SORT, descending — напрямок.
         """
+        text = v.validate_search_text(text)
         sql = ("SELECT s.*, c.full_name AS client_name, k.number AS cell_number "
                "FROM storages s "
                "JOIN clients c ON c.id = s.client_id "
                "JOIN cells k ON k.id = s.cell_id")
         conditions, params = [], []
+        if text:
+            pattern = like_pattern(text)
+            conditions.append("(py_lower(c.full_name) LIKE ? ESCAPE '\\' "
+                              "OR c.phone LIKE ? ESCAPE '\\' "
+                              "OR py_lower(k.number) LIKE ? ESCAPE '\\' "
+                              "OR py_lower(s.description) LIKE ? ESCAPE '\\')")
+            params += [pattern, pattern, pattern, pattern]
         if client_id is not None:
             conditions.append("s.client_id = ?")
             params.append(client_id)
@@ -684,9 +783,20 @@ class StorageService:
             values = [to_enum(StorageStatus, item).value for item in statuses]
             conditions.append(f"s.status IN ({', '.join('?' * len(values))})")
             params.extend(values)
+        if size:
+            conditions.append("k.size = ?")
+            params.append(v.validate_size(size))
+        if date_from and date_to and date_from > date_to:
+            raise v.ValidationError("Дата «з» не може бути пізнішою за дату «по».")
+        if date_from:
+            conditions.append("s.placed_at >= ?")
+            params.append(date_from.strftime(DATE_FORMAT))
+        if date_to:
+            conditions.append("s.placed_at < ?")
+            params.append((date_to + timedelta(days=1)).strftime(DATE_FORMAT))
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)
-        sql += " ORDER BY s.placed_at, s.id"
+        sql += order_by(STORAGE_SORT, sort_by, descending, "s.id")
         rows = self.db.fetch_all(sql, tuple(params))
         return [(row_to_storage(r), r["client_name"], r["cell_number"]) for r in rows]
 

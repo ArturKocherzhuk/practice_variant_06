@@ -28,6 +28,9 @@ from models import (
     calculate_price,
 )
 from services import (
+    CELL_SORT,
+    CLIENT_SORT,
+    STORAGE_SORT,
     CellService,
     ClientService,
     HistoryService,
@@ -43,7 +46,7 @@ from validators import ValidationError
 T = TypeVar("T")
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "0.9.0"
+VERSION = "1.0.0"
 LINE = "=" * 50
 ERROR_LOG = Path(__file__).with_name("errors.log")
 
@@ -127,6 +130,35 @@ def print_table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> Non
     print(line)
     for row in text_rows:
         print(" | ".join(v.ljust(w) for v, w in zip(row, widths)))
+
+
+def pick(title: str, options: dict[str, str], allow_skip: bool = True) -> str | None:
+    """
+    Вибір одного значення зі списку (для фільтрів і сортування).
+    Повертає ключ обраного варіанта або None, якщо натиснуто Enter (без фільтра).
+    """
+    keys = list(options)
+    print(title)
+    for number, key in enumerate(keys, start=1):
+        print(f"  {number}. {options[key]}")
+    hint = ", Enter — без вибору" if allow_skip else ""
+    while True:
+        raw = input(f"Ваш вибір (1–{len(keys)}{hint}): ").strip()
+        if not raw and allow_skip:
+            return None
+        if raw.isdigit() and 1 <= int(raw) <= len(keys):
+            return keys[int(raw) - 1]
+        print(f"  ✗ Введіть число від 1 до {len(keys)}.")
+
+
+def ask_sort(sort_map: dict[str, tuple[str, str]], default: str) -> tuple[str, bool]:
+    """Запитує поле і напрямок сортування."""
+    key = pick(f"Сортувати за (Enter — {sort_map[default][0].lower()}):",
+               {k: label for k, (label, _) in sort_map.items()}) or default
+    descending = pick("Напрямок (Enter — за зростанням):",
+                      {"asc": "За зростанням (А→Я, 0→9, старі→нові)",
+                       "desc": "За спаданням (Я→А, 9→0, нові→старі)"}) == "desc"
+    return key, descending
 
 
 def choose(title: str, options: dict[str, tuple[str, Callable[[], None]]]) -> None:
@@ -289,6 +321,7 @@ class ConsoleApp:
             "2": ("Клієнт за ID", self.show_client_by_id),
             "3": ("Редагувати клієнта", self.edit_client),
             "4": ("Видалити клієнта", self.delete_client),
+            "5": ("Пошук і сортування клієнтів", self.search_clients),
         })
 
     def show_client_by_id(self) -> None:
@@ -327,6 +360,7 @@ class ConsoleApp:
             "3": ("Комірка за номером", self.show_cell_by_number),
             "4": ("Редагувати комірку", self.edit_cell),
             "5": ("Видалити комірку", self.delete_cell),
+            "6": ("Пошук, фільтрація і сортування комірок", self.search_cells),
         })
 
     def add_cell(self) -> None:
@@ -524,6 +558,7 @@ class ConsoleApp:
                   self.cancel_storage),
             "7": ("Історія операцій", self.show_history),
             "8": ("Стани та дозволені переходи", self.show_transitions),
+            "9": ("Пошук, фільтрація і сортування розміщень", self.search_storages),
         })
 
     @staticmethod
@@ -562,6 +597,47 @@ class ConsoleApp:
                     [(f"{o.created_at:%d.%m.%Y %H:%M}", o.operation.value,
                       o.storage_id or "—", f"{o.amount:.2f}" if o.amount else "—",
                       o.details or "—") for o in operations])
+
+    # ---------- Пошук, фільтрація, сортування (день 13) ----------
+
+    def search_clients(self) -> None:
+        text = ask("Частина ПІБ, телефону або документа (Enter — усі): ",
+                   v.validate_search_text, allow_empty=True)
+        sort_by, descending = ask_sort(CLIENT_SORT, "full_name")
+        found = self.clients.find(text, sort_by, descending)
+        if not found:
+            print(f"Клієнтів за запитом «{text}» не знайдено.")
+            return
+        self.print_clients(found)
+
+    def search_cells(self) -> None:
+        text = ask("Частина номера або розташування (Enter — усі): ",
+                   v.validate_search_text, allow_empty=True)
+        size = pick("Розмір:", {"S": "S", "M": "M", "L": "L"})
+        status = pick("Стан:", {"Вільна": "Вільна", "Зайнята": "Зайнята",
+                               "Несправна": "Несправна"})
+        sort_by, descending = ask_sort(CELL_SORT, "number")
+        self.print_cells(self.cells.search(text, size, status, sort_by, descending),
+                         "Комірок, що відповідають умовам, не знайдено.")
+
+    def search_storages(self) -> None:
+        self.storages.refresh_overdue()
+        text = ask("Частина ПІБ, телефону, номера комірки або опису речей (Enter — усі): ",
+                   v.validate_search_text, allow_empty=True)
+        status = pick("Стан:", {"open": "Відкриті (активні та прострочені)",
+                               "Активне": "Активне", "Прострочене": "Прострочене",
+                               "Завершене": "Завершене", "Скасоване": "Скасоване"})
+        statuses = OPEN_STATUS_VALUES if status == "open" else ((status,) if status else None)
+        size = pick("Розмір комірки:", {"S": "S", "M": "M", "L": "L"})
+        date_from = ask("Розміщено з (ДД.ММ.РРРР, Enter — без обмеження): ",
+                        lambda raw: v.parse_date(raw, "Дата з"), allow_empty=True) or None
+        date_to = ask("Розміщено по (ДД.ММ.РРРР, Enter — без обмеження): ",
+                      lambda raw: v.parse_date(raw, "Дата по"), allow_empty=True) or None
+        sort_by, descending = ask_sort(STORAGE_SORT, "placed_at")
+        self.print_storages(
+            self.storages.search(text, statuses, size, date_from, date_to,
+                                 sort_by=sort_by, descending=descending),
+            "Розміщень, що відповідають умовам, не знайдено.")
 
     def show_history(self) -> None:
         self.print_history(self.history.list(), "Останні операції (нові зверху):")

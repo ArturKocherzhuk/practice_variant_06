@@ -105,6 +105,21 @@ def _create_table_sql(table: str) -> str:
     return match.group(0)
 
 
+def _py_lower(value):
+    """Нижній регістр для будь-якої мови (str.casefold); NULL залишається NULL."""
+    return value.casefold() if isinstance(value, str) else value
+
+
+def like_pattern(text: str) -> str:
+    """
+    Шаблон для LIKE ... ESCAPE '\\': пошук підрядка без урахування регістру.
+    Символи % і _ з введення шукаються буквально, а не як шаблони.
+    """
+    escaped = (text.casefold().replace("\\", "\\\\")
+               .replace("%", "\\%").replace("_", "\\_"))
+    return f"%{escaped}%"
+
+
 class DatabaseError(Exception):
     """Помилка роботи з базою даних, зрозуміла для користувача."""
 
@@ -127,6 +142,9 @@ class Database:
             self.connection = sqlite3.connect(self.path, timeout=5)
             self.connection.row_factory = sqlite3.Row
             self.connection.execute("PRAGMA foreign_keys = ON")
+            # LOWER() у SQLite змінює регістр лише латиниці, тому для пошуку
+            # без урахування регістру кирилиці реєструється функція py_lower().
+            self.connection.create_function("py_lower", 1, _py_lower, deterministic=True)
             self.connection.execute("SELECT name FROM sqlite_master LIMIT 1")
         except sqlite3.Error as error:
             if self.connection is not None:
