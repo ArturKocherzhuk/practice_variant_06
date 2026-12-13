@@ -19,13 +19,16 @@ from models import (
     CANCEL_WINDOW_MINUTES,
     MAX_DAYS,
     MIN_DAYS,
-    STORAGE_TRANSITIONS,
     CELL_TRANSITIONS,
+    STORAGE_TRANSITIONS,
     Cell,
+    CellSize,
+    CellStatus,
     Client,
     DomainError,
     Operation,
     Storage,
+    StorageStatus,
 )
 from services import (
     CELL_SORT,
@@ -46,7 +49,7 @@ from validators import ValidationError
 T = TypeVar("T")
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 LINE = "=" * 50
 ERROR_LOG = Path(__file__).with_name("errors.log")
 
@@ -409,17 +412,17 @@ class ConsoleApp:
     def change_cell_status(self) -> None:
         cell = self.find_cell("ID або номер комірки: ")
         print(f"Поточний стан: {cell}")
-        if cell.status.value == "Вільна":
-            target, question = "Несправна", "Позначити комірку як несправну?"
-        elif cell.status.value == "Несправна":
-            target, question = "Вільна", "Повернути комірку в роботу (Вільна)?"
+        if cell.status is CellStatus.FREE:
+            target, question = CellStatus.BROKEN, "Позначити комірку як несправну?"
+        elif cell.status is CellStatus.BROKEN:
+            target, question = CellStatus.FREE, "Повернути комірку в роботу (Вільна)?"
         else:
             print("У комірці зберігаються речі, змінити стан неможливо.")
             return
         if not confirm(question):
             print("Зміну стану скасовано.")
             return
-        cell = self.cells.change_status(cell.number, target)
+        cell = self.cells.change_status(cell.number, target.value)
         print(f"Стан комірки {cell.number} змінено на «{cell.status.value}».")
 
     def manage_tariffs(self) -> None:
@@ -498,9 +501,10 @@ class ConsoleApp:
         print("\nПеревірте дані розміщення:")
         print(f"  Клієнт:       {offer.client.full_name}")
         print(f"  Комірка:      {offer.cell.number} (розмір {offer.cell.size.value})")
-        print(f"  Оплачено діб: {offer.days} × {offer.tariff.price_per_day:.2f} грн")
+        print(f"  Термін:       {offer.days} діб × {offer.tariff.price_per_day:.2f} грн")
         print(f"  Тарифікація:  {offer.tariff.strategy.title}")
-        print(f"  Сума:         {offer.amount:.2f} грн")
+        print(f"  Вартість за весь термін: {offer.amount:.2f} грн "
+              "(сплачується під час видачі за фактичний час зберігання)")
         overdue_day = offer.tariff.strategy.calculate(
             offer.tariff.price_per_day, offer.tariff.overdue_rate, 1, 2).overdue_amount
         print(f"  Кожна доба понад оплачений термін коштуватиме {overdue_day:.2f} грн.")
@@ -517,10 +521,11 @@ class ConsoleApp:
         print(f"  Комірка:         {cell.number} (розмір {cell.size.value}) — {cell.status.value}")
         print(f"  Код доступу:     {storage.access_code}")
         print(f"  Дата розміщення: {storage.placed_at:%d.%m.%Y %H:%M}")
-        print(f"  Оплачено діб:    {storage.planned_days}")
-        print(f"  До сплати:       {prepaid:.2f} грн "
+        print(f"  Термін:          {storage.planned_days} діб")
+        print(f"  Вартість за термін: {prepaid:.2f} грн "
               f"({storage.planned_days} × {storage.price_per_day:.2f}, "
               f"тарифікація «{storage.strategy.title}»)")
+        print("  Оплата: під час видачі речей за фактичну кількість діб.")
         print("Повідомте клієнту номер квитанції та код доступу: без них речі не видаються.")
 
     def issue_items(self) -> None:
@@ -531,7 +536,7 @@ class ConsoleApp:
         s = quote.storage
         print(f"\nКвитанція №{s.id}: {quote.client_name}, комірка {quote.cell_number}")
         print(f"  Розміщено:        {s.placed_at:%d.%m.%Y %H:%M}")
-        print(f"  Зберігалось діб:  {quote.actual_days} (оплачено при оформленні: {s.planned_days})")
+        print(f"  Зберігалось діб:  {quote.actual_days} (термін при оформленні: {s.planned_days})")
         price = quote.price
         print(f"  Тарифікація:      {s.strategy.title}")
         print(f"  Основна сума:     {price.regular_amount:.2f} грн "
@@ -563,7 +568,7 @@ class ConsoleApp:
                 self.storages.list_with_details(statuses=OPEN_STATUS_VALUES),
                 "Відкритих розміщень немає.")),
             "3": ("Прострочені", lambda: self.print_storages(
-                self.storages.list_with_details(statuses=("Прострочене",)),
+                self.storages.list_with_details(statuses=(StorageStatus.OVERDUE.value,)),
                 "Прострочених розміщень немає.")),
             "4": ("Розміщення за номером квитанції", self.show_storage_by_id),
             "5": ("Змінити опис речей", self.edit_storage),
@@ -627,9 +632,8 @@ class ConsoleApp:
     def search_cells(self) -> None:
         text = ask("Частина номера або розташування (Enter — усі): ",
                    v.validate_search_text, allow_empty=True)
-        size = pick("Розмір:", {"S": "S", "M": "M", "L": "L"})
-        status = pick("Стан:", {"Вільна": "Вільна", "Зайнята": "Зайнята",
-                               "Несправна": "Несправна"})
+        size = pick("Розмір:", {s.value: s.value for s in CellSize})
+        status = pick("Стан:", {s.value: s.value for s in CellStatus})
         sort_by, descending = ask_sort(CELL_SORT, "number")
         self.print_cells(self.cells.search(text, size, status, sort_by, descending),
                          "Комірок, що відповідають умовам, не знайдено.")
@@ -639,10 +643,9 @@ class ConsoleApp:
         text = ask("Частина ПІБ, телефону, номера комірки або опису речей (Enter — усі): ",
                    v.validate_search_text, allow_empty=True)
         status = pick("Стан:", {"open": "Відкриті (активні та прострочені)",
-                               "Активне": "Активне", "Прострочене": "Прострочене",
-                               "Завершене": "Завершене", "Скасоване": "Скасоване"})
+                               **{s.value: s.value for s in StorageStatus}})
         statuses = OPEN_STATUS_VALUES if status == "open" else ((status,) if status else None)
-        size = pick("Розмір комірки:", {"S": "S", "M": "M", "L": "L"})
+        size = pick("Розмір комірки:", {s.value: s.value for s in CellSize})
         date_from = ask("Розміщено з (ДД.ММ.РРРР, Enter — без обмеження): ",
                         lambda raw: v.parse_date(raw, "Дата з"), allow_empty=True) or None
         date_to = ask("Розміщено по (ДД.ММ.РРРР, Enter — без обмеження): ",
