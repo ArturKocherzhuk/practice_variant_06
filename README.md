@@ -6,7 +6,7 @@
 **Виконав:** Кочержук Артур, група ІС 23-01 (GitHub: [ArturKocherzhuk](https://github.com/ArturKocherzhuk))
 **Мова програмування:** Python 3, база даних SQLite
 **Версія:** 1.3.0 — завершений проєкт (усі функції реалізовано, відкритих дефектів немає)
-**Підсумковий звіт:** [`docs/final-report.pdf`](docs/final-report.pdf)
+**Підсумковий звіт:** [`docs/final-report.pdf`](docs/final-report.pdf) (редагована версія: [`docs/final-report.docx`](docs/final-report.docx))
 
 ## Тема
 
@@ -83,7 +83,7 @@
 - [`docs/automated-test-results.md`](docs/automated-test-results.md): результати автоматизованого тестування unittest — структура тестів, покриття вимог, тести SQLite, результати запуску, аналіз FAIL/ERROR
 - [`docs/schema.sql`](docs/schema.sql): SQL-схема бази даних (той самий код, що виконує `database.py`)
 - [`docs/uml-check.md`](docs/uml-check.md): перевірка відповідності UML-діаграм коду
-- [`docs/final-report.pdf`](docs/final-report.pdf): підсумковий звіт з практики
+- [`docs/final-report.pdf`](docs/final-report.pdf), [`docs/final-report.docx`](docs/final-report.docx): підсумковий звіт з практики, оформлений за вимогами до звіту
 
 ## Структура проєкту
 
@@ -121,6 +121,7 @@ practice_variant_06/
     ├── domain_analysis.md
     ├── er-diagram.png
     ├── final-report.pdf
+    ├── final-report.docx
     ├── integration-check.md
     ├── manual-test-results.md
     ├── pattern-diagram.png
@@ -313,3 +314,4 @@ python models.py
 | День 17 | Ручне тестування за тест-кейсами: виконано всі 25 кейсів на свіжій демо-базі (38 запусків програми), для кожного записано фактичний результат і статус — 25 PASS, 0 FAIL; перевірено повторний запуск і збереження записів у SQLite. Зареєстровано 4 дефекти (1 середній, 3 низькі) з кроками відтворення. Скрипт прогону `tests/run_test_cases.py` і журнал `tests/logs/manual-run-2026-12-13.log`. Звіти `docs/manual-test-results.md`, `docs/bug-reports.md` |
 | День 18 | Автоматизоване тестування з `unittest`: пакет `tests/` з 4 файлами й 116 тестами (21 клас TestCase) — модульні тести моделей, стратегій тарифікації та валідаторів; тести бізнес-логіки сервісів на SQLite `:memory:`; тести CRUD, обмежень CHECK / UNIQUE / FOREIGN KEY, транзакцій і збереження даних у тимчасовому файлі БД. `setUp()` / `tearDown()`, принцип AAA, граничні значення, фіксований час. Усі 116 тестів проходять; перевірено, що навмисні помилки дають FAIL / ERROR. Звіт `docs/automated-test-results.md`, вивід `tests/logs/unittest-run-2026-12-13.txt` |
 | День 19 | Виправлено дефекти BUG-01 – BUG-04 (перевірка скасування до запиту підтвердження, підпис для скасованого розміщення, підказка ціни, узгодження числівників). Реалізовано пункт 10 «Звіти»: `ReportService`, `ReportRepository` (заповненість, виручка за період, прострочені). Повторне тестування: 29 тест-кейсів PASS (додано TC-26 – TC-29), 128 автотестів ok. Оновлено UML Class Diagram і перевірено відповідність усіх діаграм коду (`docs/uml-check.md`, `tests/check_class_diagram.py`). Оновлено README. Підсумковий звіт `docs/final-report.pdf`. Версія 1.3.0 |
+| День 20 | Підсумковий звіт переоформлено за вимогами до звіту з практики: титульна сторінка, зміст, розділи 1–4, висновки, список джерел, додатки А (програмний код), Б (діаграма класів), В (результати роботи програми). Звіт у форматах PDF і DOCX |
