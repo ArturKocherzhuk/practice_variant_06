@@ -1,4 +1,4 @@
-# Автоматизоване тестування з unittest
+# Результати автоматизованого тестування (unittest)
 
 Автоматизовані тести перевіряють бізнес-логіку, моделі, перевірку введення й роботу з SQLite без консольного меню та без `input()`. Вони доповнюють ручне тестування ([manual-test-results.md](manual-test-results.md)): ручні тест-кейси перевіряють програму через меню, автоматизовані можна повторювати після кожної зміни коду за долю секунди.
 
@@ -24,6 +24,19 @@ practice_variant_06/
 | `test_services.py` | `ClientService`, `CellService`, `TariffService`, `StorageService`, `HistoryService` | `TestClientService`, `TestCellAndTariffService`, `TestPlacement`, `TestIssue`, `TestCancelAndOverdue` | 29 |
 | `test_database.py` | `Database`, репозиторії, обмеження SQLite, транзакції, файл БД | `TestSchema`, `TestClientCrud`, `TestCellCrud`, `TestConstraints`, `TestTransactions`, `TestPersistence` | 26 |
 | **Усього** | | **21 клас** | **116** |
+
+### Відповідність вимогам рівня 10–12
+
+Завдання дня 18 вимагає щонайменше 8 тестів: по 2 для класів, бізнес-логіки, помилок і SQLite. Фактично:
+
+| Категорія | Вимога | Є | Де |
+|---|---|---|---|
+| Класи | ≥ 2 | 35 | `test_models.py`: `TestClient`, `TestCell`, `TestTariff`, `TestStorageDays`, `TestStorageStates` |
+| Бізнес-логіка | ≥ 2 | 37 | `test_services.py` (29) і стратегії тарифікації `TestPricingStrategies` (8) |
+| Помилкові операції (`assertRaises`) | ≥ 2 | 53 | у всіх файлах: 18 у `test_models.py`, 15 у `test_services.py`, 12 у `test_validators.py`, 8 у `test_database.py` |
+| SQLite (окрема тестова база) | ≥ 2 | 26 | `test_database.py`: `:memory:` і тимчасовий файл; ще 29 тестів `test_services.py` працюють з базою в пам'яті |
+
+Категорії перетинаються: тест помилкової операції одночасно належить до класів, бізнес-логіки або SQLite. Тому сума більша за 116.
 
 `test_models.py` і `test_validators.py` — модульні тести: вони перевіряють окремі класи й функції без бази даних. `test_services.py` і `test_database.py` працюють з реальною SQLite (в пам'яті або в тимчасовому файлі), тобто це інтеграційні тести рівня «логіка + БД».
 
@@ -145,6 +158,8 @@ OK
 | **Усього** | **116** | **116** | **0** | **0** |
 
 Інтеграційна перевірка `python tests/integration_check.py` після додавання тестів: 35 з 35.
+
+Повторний запуск 15.12.2026 тією самою командою: `Ran 116 tests`, `OK`. Тести можна запускати скільки завгодно разів: кожен створює власну базу, робоча `luggage_storage.db` не відкривається і не змінюється.
 
 ## 7. Аналіз: чи виявляють тести помилки
 
