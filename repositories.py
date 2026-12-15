@@ -404,3 +404,41 @@ class OperationRepository(Repository):
     def count_for_cell(self, cell_id: int) -> int:
         return self.db.fetch_one("SELECT COUNT(*) AS n FROM operations WHERE cell_id = ?",
                                  (cell_id,))["n"]
+
+
+# --------------------------------------------------------------------------
+# Звіти (FR-12, US-08)
+# --------------------------------------------------------------------------
+
+class ReportRepository(Repository):
+    """Агрегатні запити для звітів: GROUP BY, SUM, COUNT."""
+
+    def cell_counts(self) -> list[sqlite3.Row]:
+        """Кількість комірок за розміром і станом."""
+        return self.db.fetch_all(
+            "SELECT size, status, COUNT(*) AS n FROM cells GROUP BY size, status "
+            f"ORDER BY {SIZE_SQL_ORDER.format(col='size')}, status")
+
+    def revenue_by_size(self, date_from: date, date_to: date) -> list[sqlite3.Row]:
+        """
+        Кількість і сума завершених розміщень, у яких дата повернення входить
+        у період [date_from; date_to], за розміром комірки.
+        """
+        return self.db.fetch_all(
+            "SELECT k.size AS size, COUNT(*) AS n, COALESCE(SUM(s.total_price), 0) AS total "
+            "FROM storages s JOIN cells k ON k.id = s.cell_id "
+            "WHERE s.status = ? AND date(s.returned_at) BETWEEN ? AND ? "
+            f"GROUP BY k.size ORDER BY {SIZE_SQL_ORDER.format(col='k.size')}",
+            (StorageStatus.COMPLETED.value, date_from.strftime(DATE_FORMAT),
+             date_to.strftime(DATE_FORMAT)))
+
+    def open_storages(self) -> list[tuple[Storage, str, str, str]]:
+        """Відкриті розміщення з ПІБ і телефоном клієнта та номером комірки."""
+        rows = self.db.fetch_all(
+            "SELECT s.*, c.full_name AS client_name, c.phone AS client_phone, "
+            "k.number AS cell_number FROM storages s "
+            "JOIN clients c ON c.id = s.client_id JOIN cells k ON k.id = s.cell_id "
+            f"WHERE s.status IN ({placeholders(OPEN_STATUS_VALUES)}) ORDER BY s.id",
+            OPEN_STATUS_VALUES)
+        return [(row_to_storage(r), r["client_name"], r["client_phone"], r["cell_number"])
+                for r in rows]

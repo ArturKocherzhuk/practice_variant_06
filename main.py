@@ -29,6 +29,8 @@ from models import (
     Operation,
     Storage,
     StorageStatus,
+    days_text,
+    plural,
 )
 from services import (
     CELL_SORT,
@@ -49,7 +51,7 @@ from validators import ValidationError
 T = TypeVar("T")
 PROGRAM_NAME = "Система управління камерою схову"
 VARIANT = 6
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 LINE = "=" * 50
 ERROR_LOG = Path(__file__).with_name("errors.log")
 
@@ -234,8 +236,9 @@ class ConsoleApp:
             print(f"Помилка оновлення станів: {error}")
         else:
             if changed:
-                print(f"Оплачений термін минув для {changed} розміщень: "
-                      "їхній стан змінено на «Прострочене».")
+                print("Оплачений термін минув для "
+                      f"{plural(changed, 'розміщення', 'розміщень', 'розміщень')}: "
+                      "стан змінено на «Прострочене».")
         while True:
             self.show_menu()
             try:
@@ -441,7 +444,7 @@ class ConsoleApp:
             return
         size = ask_size()
         current = self.tariffs.get(size)
-        price = ask_edit("Ціна за добу, грн (0–10000)", current.price_per_day, v.validate_price)
+        price = ask_edit("Ціна за добу, грн (0.01–10000)", current.price_per_day, v.validate_price)
         rate = ask_edit("Коефіцієнт прострочення (1–5)", current.overdue_rate, v.validate_rate)
         pricing = pick(f"Тарифікація (Enter — залишити «{current.strategy.title}»):",
                        {key: f"{st.title} — {st.description}"
@@ -501,7 +504,7 @@ class ConsoleApp:
         print("\nПеревірте дані розміщення:")
         print(f"  Клієнт:       {offer.client.full_name}")
         print(f"  Комірка:      {offer.cell.number} (розмір {offer.cell.size.value})")
-        print(f"  Термін:       {offer.days} діб × {offer.tariff.price_per_day:.2f} грн")
+        print(f"  Термін:       {days_text(offer.days)} × {offer.tariff.price_per_day:.2f} грн")
         print(f"  Тарифікація:  {offer.tariff.strategy.title}")
         print(f"  Вартість за весь термін: {offer.amount:.2f} грн "
               "(сплачується під час видачі за фактичний час зберігання)")
@@ -521,7 +524,7 @@ class ConsoleApp:
         print(f"  Комірка:         {cell.number} (розмір {cell.size.value}) — {cell.status.value}")
         print(f"  Код доступу:     {storage.access_code}")
         print(f"  Дата розміщення: {storage.placed_at:%d.%m.%Y %H:%M}")
-        print(f"  Термін:          {storage.planned_days} діб")
+        print(f"  Термін:          {days_text(storage.planned_days)}")
         print(f"  Вартість за термін: {prepaid:.2f} грн "
               f"({storage.planned_days} × {storage.price_per_day:.2f}, "
               f"тарифікація «{storage.strategy.title}»)")
@@ -545,7 +548,7 @@ class ConsoleApp:
             print(f"  Знижка:          −{price.discount:.2f} грн")
         if price.overdue_days:
             print(f"  Прострочення:     {price.overdue_amount:.2f} грн "
-                  f"({price.overdue_days} діб, {s.strategy.description})")
+                  f"({days_text(price.overdue_days)}, {s.strategy.description})")
         print(f"  РАЗОМ:            {quote.total:.2f} грн")
         if not confirm("Підтвердити оплату і видати речі?"):
             print("Видачу скасовано. Речі залишаються в комірці.")
@@ -601,9 +604,11 @@ class ConsoleApp:
         print(f"  Тарифікація: {storage.strategy.title} ({storage.strategy.description})")
         if storage.description:
             print(f"  Речі:      {storage.description}")
-        if storage.total_price is not None:
+        if storage.status is StorageStatus.COMPLETED:
             print(f"  Видано:    {storage.returned_at:%d.%m.%Y %H:%M}, "
                   f"сплачено {storage.total_price:.2f} грн")
+        elif storage.status is StorageStatus.CANCELLED:
+            print(f"  Скасовано: {storage.returned_at:%d.%m.%Y %H:%M}, без оплати")
         self.print_history(self.history.list(storage.id), "Історія квитанції:")
 
     @staticmethod
@@ -668,7 +673,8 @@ class ConsoleApp:
         print(f"Опис збережено: {storage.description or '—'}")
 
     def cancel_storage(self) -> None:
-        storage = self.storages.get(ask_int("Номер квитанції для скасування: ", 1))
+        # спершу перевірка правил (стан, 15 хв), і лише потім запит підтвердження
+        storage = self.storages.check_cancel(ask_int("Номер квитанції для скасування: ", 1))
         cell = self.cells.get(storage.cell_id)
         print(f"Квитанція №{storage.id}, комірка {cell.number}, {storage.status.value}")
         if not confirm("Скасувати розміщення без оплати і звільнити комірку?"):
@@ -681,7 +687,50 @@ class ConsoleApp:
     # ---------- 10. Звіти ----------
 
     def show_reports(self) -> None:
-        self.reports.occupancy()
+        choose("Звіти:", {
+            "1": ("Заповненість камери схову за розмірами", self.report_occupancy),
+            "2": ("Виручка за період", self.report_revenue),
+            "3": ("Прострочені розміщення", self.report_overdue),
+        })
+
+    def report_occupancy(self) -> None:
+        rows = self.reports.occupancy()
+        print("Заповненість камери схову:")
+        print_table(("Розмір", "Вільні", "Зайняті", "Несправні", "Усього", "Зайнято, %"),
+                    [(r.size, r.free, r.occupied, r.broken, r.total,
+                      f"{r.occupied_percent:g}") for r in rows])
+        print(f"Усього комірок: {sum(r.total for r in rows)}, вільних: "
+              f"{sum(r.free for r in rows)}, зайнятих: {sum(r.occupied for r in rows)}, "
+              f"несправних: {sum(r.broken for r in rows)}.")
+        print("Зайнято, % — частка зайнятих серед справних комірок.")
+
+    def report_revenue(self) -> None:
+        date_from = ask("Дата з (ДД.ММ.РРРР): ", lambda raw: v.parse_date(raw, "Дата з"))
+        date_to = ask("Дата по (ДД.ММ.РРРР): ", lambda raw: v.parse_date(raw, "Дата по"))
+        report = self.reports.revenue(date_from, date_to)
+        print(f"Виручка з {report.date_from:%d.%m.%Y} по {report.date_to:%d.%m.%Y} "
+              "(завершені розміщення за датою видачі):")
+        if not report.by_size:
+            print("За цей період речей не видавали, виручка 0.00 грн.")
+            return
+        print_table(("Розмір", "Видач", "Сума, грн"),
+                    [(size, n, f"{amount:.2f}") for size, (n, amount) in report.by_size.items()])
+        print(f"РАЗОМ: {plural(report.count, 'видача', 'видачі', 'видач')}, "
+              f"{report.total:.2f} грн.")
+
+    def report_overdue(self) -> None:
+        rows = self.reports.overdue()
+        if not rows:
+            print("Прострочених розміщень немає.")
+            return
+        print("Прострочені розміщення (від найбільшого прострочення):")
+        print_table(("Квитанція", "Клієнт", "Телефон", "Комірка", "Розміщено", "Оплачено",
+                     "Прострочено", "До сплати, грн"),
+                    [(r.storage.id, r.client_name, r.client_phone, r.cell_number,
+                      f"{r.storage.placed_at:%d.%m.%Y %H:%M}", days_text(r.storage.planned_days),
+                      days_text(r.overdue_days), f"{r.amount_due:.2f}") for r in rows])
+        print(f"Усього: {len(rows)}, до сплати разом: "
+              f"{sum(r.amount_due for r in rows):.2f} грн.")
 
 
 def main() -> None:

@@ -1,5 +1,7 @@
 # Результати автоматизованого тестування (unittest)
 
+**Актуальний стан (15.12.2026, версія 1.3.0):** 128 тестів, 128 ok, 0 FAIL, 0 ERROR.
+
 Автоматизовані тести перевіряють бізнес-логіку, моделі, перевірку введення й роботу з SQLite без консольного меню та без `input()`. Вони доповнюють ручне тестування ([manual-test-results.md](manual-test-results.md)): ручні тест-кейси перевіряють програму через меню, автоматизовані можна повторювати після кожної зміни коду за долю секунди.
 
 ## 1. Структура
@@ -19,11 +21,13 @@ practice_variant_06/
 
 | Файл | Що тестується | Класи тестів | Тестів |
 |---|---|---|---|
-| `test_models.py` | `Client`, `Cell`, `Tariff`, `Storage`, стратегії `pricing.py` | `TestClient`, `TestCell`, `TestTariff`, `TestStorageDays`, `TestStorageStates`, `TestPricingStrategies` | 43 |
+| `test_models.py` | `Client`, `Cell`, `Tariff`, `Storage`, стратегії `pricing.py`, узгодження числівників | `TestClient`, `TestCell`, `TestTariff`, `TestStorageDays`, `TestStorageStates`, `TestPricingStrategies`, `TestPlural` | 47 |
 | `test_validators.py` | телефон, ПІБ, діб, ціна, коефіцієнт, номер комірки, розмір, код, опис, ID | `TestPhone`, `TestFullName`, `TestDaysPriceRate`, `TestOtherFields` | 18 |
-| `test_services.py` | `ClientService`, `CellService`, `TariffService`, `StorageService`, `HistoryService` | `TestClientService`, `TestCellAndTariffService`, `TestPlacement`, `TestIssue`, `TestCancelAndOverdue` | 29 |
+| `test_services.py` | `ClientService`, `CellService`, `TariffService`, `StorageService`, `HistoryService`, `ReportService` | `TestClientService`, `TestCellAndTariffService`, `TestPlacement`, `TestIssue`, `TestCancelAndOverdue`, `TestReports` | 37 |
 | `test_database.py` | `Database`, репозиторії, обмеження SQLite, транзакції, файл БД | `TestSchema`, `TestClientCrud`, `TestCellCrud`, `TestConstraints`, `TestTransactions`, `TestPersistence` | 26 |
-| **Усього** | | **21 клас** | **116** |
+| **Усього** | | **23 класи** | **128** |
+
+У день 19 додано 12 тестів (було 116): перевірка скасування до запиту підтвердження (BUG-01), узгодження числівників (BUG-04) і звіти (меню 10).
 
 ### Відповідність вимогам рівня 10–12
 
@@ -31,12 +35,12 @@ practice_variant_06/
 
 | Категорія | Вимога | Є | Де |
 |---|---|---|---|
-| Класи | ≥ 2 | 35 | `test_models.py`: `TestClient`, `TestCell`, `TestTariff`, `TestStorageDays`, `TestStorageStates` |
-| Бізнес-логіка | ≥ 2 | 37 | `test_services.py` (29) і стратегії тарифікації `TestPricingStrategies` (8) |
-| Помилкові операції (`assertRaises`) | ≥ 2 | 53 | у всіх файлах: 18 у `test_models.py`, 15 у `test_services.py`, 12 у `test_validators.py`, 8 у `test_database.py` |
+| Класи | ≥ 2 | 37 | `test_models.py`: `TestClient`, `TestCell`, `TestTariff`, `TestStorageDays`, `TestStorageStates` |
+| Бізнес-логіка | ≥ 2 | 45 | `test_services.py` (37) і стратегії тарифікації `TestPricingStrategies` (8) |
+| Помилкові операції (`assertRaises`) | ≥ 2 | 56 | у всіх файлах: 19 у `test_models.py`, 17 у `test_services.py`, 12 у `test_validators.py`, 8 у `test_database.py` |
 | SQLite (окрема тестова база) | ≥ 2 | 26 | `test_database.py`: `:memory:` і тимчасовий файл; ще 29 тестів `test_services.py` працюють з базою в пам'яті |
 
-Категорії перетинаються: тест помилкової операції одночасно належить до класів, бізнес-логіки або SQLite. Тому сума більша за 116.
+Категорії перетинаються: тест помилкової операції одночасно належить до класів, бізнес-логіки або SQLite. Тому сума більша за 128.
 
 `test_models.py` і `test_validators.py` — модульні тести: вони перевіряють окремі класи й функції без бази даних. `test_services.py` і `test_database.py` працюють з реальною SQLite (в пам'яті або в тимчасовому файлі), тобто це інтеграційні тести рівня «логіка + БД».
 
@@ -83,7 +87,10 @@ practice_variant_06/
 | Збереження після повторного відкриття БД | `TestPersistence` |
 | FR-14 перевірка введення | `test_validators.py` |
 
-Не покривається: консольне меню `main.py` (тексти, порядок запитів) і пункт 10 «Звіти», який ще не реалізований. Меню перевіряється ручними тест-кейсами. Дефекти BUG-01 – BUG-04 з [bug-reports.md](bug-reports.md) стосуються саме меню, тому автоматизовані тести на бізнес-логіку їх не виявляють.
+| FR-12 звіти (заповненість, виручка за період, прострочені) | `TestReports` |
+| BUG-01, BUG-04 (регресія) | `test_check_cancel_*`, `TestPlural` |
+
+Не покривається: консольне меню `main.py` (тексти таблиць, порядок запитів). Меню перевіряється ручними тест-кейсами. Дефекти BUG-01 – BUG-04 з [bug-reports.md](bug-reports.md) спочатку стосувалися саме меню, тому тести бізнес-логіки їх не виявили. Після виправлення логіку, яку вони зачіпали (`check_cancel`, `plural`), винесено з меню в моделі й сервіси і покрито тестами.
 
 ## 4. Тести SQLite
 
@@ -136,7 +143,7 @@ python -m unittest tests.test_models.TestCell.test_occupy_free_cell -v
 
 ## 6. Результати
 
-Запуск 13.12.2026, Python 3.10.12, SQLite 3.37.2. Повний вивід — у [`tests/logs/unittest-run-2026-12-13.txt`](../tests/logs/unittest-run-2026-12-13.txt).
+Останній запуск — 15.12.2026, версія 1.3.0, Python 3.10.12, SQLite 3.37.2. Повний вивід — у [`tests/logs/unittest-run-2026-12-15.txt`](../tests/logs/unittest-run-2026-12-15.txt); перший запуск (13.12.2026, 116 тестів) — у [`tests/logs/unittest-run-2026-12-13.txt`](../tests/logs/unittest-run-2026-12-13.txt).
 
 ```
 test_add_and_get_by_number (test_database.TestCellCrud) ... ok
@@ -144,7 +151,7 @@ test_add_and_get_by_number (test_database.TestCellCrud) ... ok
 test_normalize_phone_variants (test_validators.TestPhone) ... ok
 
 ----------------------------------------------------------------------
-Ran 116 tests in 0.226s
+Ran 128 tests in 0.219s
 
 OK
 ```
@@ -152,18 +159,18 @@ OK
 | Файл | Тестів | ok | FAIL | ERROR |
 |---|---|---|---|---|
 | test_database.py | 26 | 26 | 0 | 0 |
-| test_models.py | 43 | 43 | 0 | 0 |
-| test_services.py | 29 | 29 | 0 | 0 |
+| test_models.py | 47 | 47 | 0 | 0 |
+| test_services.py | 37 | 37 | 0 | 0 |
 | test_validators.py | 18 | 18 | 0 | 0 |
-| **Усього** | **116** | **116** | **0** | **0** |
+| **Усього** | **128** | **128** | **0** | **0** |
 
-Інтеграційна перевірка `python tests/integration_check.py` після додавання тестів: 35 з 35.
+Інтеграційна перевірка `python tests/integration_check.py` на тій самій версії: 35 з 35.
 
-Повторний запуск 15.12.2026 тією самою командою: `Ran 116 tests`, `OK`. Тести можна запускати скільки завгодно разів: кожен створює власну базу, робоча `luggage_storage.db` не відкривається і не змінюється.
+Тести можна запускати скільки завгодно разів: кожен створює власну базу, робоча `luggage_storage.db` не відкривається і не змінюється.
 
 ## 7. Аналіз: чи виявляють тести помилки
 
-Щоб переконатися, що тести справді перевіряють логіку, у копію проєкту по черзі вносились навмисні помилки. Основний код при цьому не змінювався.
+Перевірку виконано 13.12.2026 на версії 1.2.0 (116 тестів). Щоб переконатися, що тести справді перевіряють логіку, у копію проєкту по черзі вносились навмисні помилки. Основний код при цьому не змінювався.
 
 **Помилка 1.** У `LongTermPricing.discount` умову `planned_days >= 7` замінено на `planned_days > 7`: знижка перестає діяти рівно на 7 діб.
 

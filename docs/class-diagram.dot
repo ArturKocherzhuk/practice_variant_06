@@ -1,6 +1,6 @@
 digraph ClassDiagram {
     graph [rankdir=TB, fontname="DejaVu Sans", fontsize=20, nodesep=1.5, ranksep=1.0, forcelabels=true,
-           label="UML Class Diagram: Система управління камерою схову (після рефакторингу, день 15)", labelloc=t, pad=0.4, bgcolor="white"];
+           label="UML Class Diagram: Система управління камерою схову (версія 1.3.0, день 19)", labelloc=t, pad=0.4, bgcolor="white"];
     node  [shape=plain, fontname="DejaVu Sans", fontsize=12];
     edge  [fontname="DejaVu Sans", fontsize=11, color="#333333"];
 
@@ -76,15 +76,15 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#eef3fb" COLOR="#2b4c7e">
 <TR><TD><B>Storage</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- id: int<BR/>- client_id: int<BR/>- cell_id: int<BR/>- access_code: str<BR/>- description: str<BR/>- placed_at: datetime<BR/>- planned_days: int<BR/>- price_per_day: float<BR/>- overdue_rate: float<BR/>- returned_at: datetime | None<BR/>- total_price: float | None<BR/>- status: StorageStatus<BR/>- pricing: str</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_open: bool  «property»<BR/>+ is_overdue(now: datetime): bool<BR/>+ change_status(target: StorageStatus): None<BR/>+ mark_overdue(now: datetime): None<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ strategy: PricingStrategy  «property»<BR/>+ price_breakdown(now: datetime): PriceBreakdown<BR/>+ calculate_price(now: datetime): float<BR/>+ prepaid(): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ cancel(now: datetime): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ actual_days(now: datetime): int<BR/>+ overdue_days(now: datetime): int<BR/>+ is_open: bool  «property»<BR/>+ is_overdue(now: datetime): bool<BR/>+ change_status(target: StorageStatus): None<BR/>+ mark_overdue(now: datetime): None<BR/>+ check_code(code: str): bool<BR/>+ can_be_cancelled(now: datetime): bool<BR/>+ check_cancel(now: datetime): None<BR/>+ strategy: PricingStrategy  «property»<BR/>+ price_breakdown(now: datetime): PriceBreakdown<BR/>+ calculate_price(now: datetime): float<BR/>+ prepaid(): float<BR/>+ complete(returned_at: datetime, total: float): None<BR/>+ cancel(now: datetime): None<BR/>+ generate_code(): str  «static»<BR/>+ __str__(): str</TD></TR>
 </TABLE>>];
 
     // ---------- Сервіси та доступ до даних ----------
     Database [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>Database</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- path: str<BR/>- connection: sqlite3.Connection</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ connect(): None<BR/>+ init_schema(): None<BR/>+ execute(sql, params): int<BR/>+ fetch_one(sql, params): Row | None<BR/>+ fetch_all(sql, params): list[Row]<BR/>+ transaction(): ContextManager<BR/>+ close(): None</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- path: str<BR/>- connection: sqlite3.Connection | None<BR/>- _in_transaction: bool</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ connect(): None<BR/>+ init_schema(): None<BR/>+ execute(sql, params): int<BR/>+ fetch_one(sql, params): Row | None<BR/>+ fetch_all(sql, params): list[Row]<BR/>+ transaction(): ContextManager<BR/>+ close(): None<BR/>- _conn(): sqlite3.Connection<BR/>- _migrate(conn): None  «static»<BR/>- _integrity_message(error): str  «static»<BR/>- _error_message(error): str  «classmethod»</TD></TR>
 </TABLE>>];
 
     ClientService [label=<
@@ -112,14 +112,14 @@ digraph ClassDiagram {
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>StorageService</B></TD></TR>
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database  (лише transaction())<BR/>- cells: CellService<BR/>- tariffs: TariffService<BR/>- history: HistoryService<BR/>- repo: StorageRepository<BR/>- client_repo: ClientRepository<BR/>- cell_repo: CellRepository</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description, now=None): Storage<BR/>+ check_issue(storage_id, code, now=None): IssueQuote<BR/>+ issue(storage_id, code, now=None): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ cancel(storage_id, now=None): None<BR/>+ refresh_overdue(now=None): int<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, statuses=None): list[tuple]<BR/>+ search(text="", statuses=None, size=None, date_from=None,<BR/>          date_to=None, client_id=None, sort_by="placed_at",<BR/>          descending=False): list[tuple]<BR/>+ list_overdue(now=None): list[Storage]<BR/>- _close(storage, expected, amount, details, now, operation, conflict): None<BR/>- _save_cell(cell, expected, error): None<BR/>- _log(...): None<BR/>- _reject(storage, reason): None</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ quote(client_id, size, days): PlacementQuote<BR/>+ place(client_id, size, days, description, now=None): Storage<BR/>+ check_issue(storage_id, code, now=None): IssueQuote<BR/>+ issue(storage_id, code, now=None): Storage<BR/>+ update_description(storage_id, description): Storage<BR/>+ check_cancel(storage_id, now=None): Storage<BR/>+ cancel(storage_id, now=None): None<BR/>+ refresh_overdue(now=None): int<BR/>+ get(storage_id): Storage<BR/>+ list(client_id=None, status=None, sort_by="placed_at"): list[Storage]<BR/>+ list_with_details(client_id=None, statuses=None): list[tuple]<BR/>+ search(text="", statuses=None, size=None, date_from=None,<BR/>          date_to=None, client_id=None, sort_by="placed_at",<BR/>          descending=False): list[tuple]<BR/>+ list_overdue(now=None): list[Storage]<BR/>- _larger_free_sizes(size): list[str]<BR/>- _close(storage, expected, amount, details, now, operation, conflict): None<BR/>- _save_cell(cell, expected, error): None<BR/>- _log(...): None<BR/>- _reject(storage, reason): None</TD></TR>
 </TABLE>>];
 
     ReportService [label=<
 <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
 <TR><TD><B>ReportService</B></TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- db: Database</TD></TR>
-<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ occupancy(): dict[CellSize, dict]<BR/>+ revenue(date_from, date_to): float<BR/>+ overdue(now): list[Storage]</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">- repo: ReportRepository</TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ occupancy(): list[OccupancyRow]<BR/>+ revenue(date_from, date_to): RevenueReport<BR/>+ overdue(now=None): list[OverdueRow]</TD></TR>
 </TABLE>>];
 
     PlacementQuote [label=<
@@ -162,13 +162,29 @@ digraph ClassDiagram {
 <TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ add(operation): int<BR/>+ list_for_storage(id) / list_recent(limit)<BR/>+ count_for_client(id) / count_for_cell(id): int</TD></TR>
 </TABLE>>];
 
+    ReportRepository [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f3eefb" COLOR="#5b3d8a">
+<TR><TD><I>«repository»</I><BR/><B>ReportRepository</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ cell_counts(): list[Row]  (GROUP BY size, status)<BR/>+ revenue_by_size(date_from, date_to): list[Row]<BR/>+ open_storages(): list[tuple]</TD></TR>
+</TABLE>>];
+
+    ReportRows [label=<
+<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f1f7ef" COLOR="#3d6b35">
+<TR><TD><I>«dataclass»</I><BR/><B>OccupancyRow</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ size: str<BR/>+ free, occupied, broken: int<BR/>+ total: int  «property»<BR/>+ occupied_percent: float  «property»</TD></TR>
+<TR><TD><I>«dataclass»</I><BR/><B>RevenueReport</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ date_from, date_to: date<BR/>+ by_size: dict[str, (int, float)]<BR/>+ count: int  «property»<BR/>+ total: float  «property»</TD></TR>
+<TR><TD><I>«dataclass»</I><BR/><B>OverdueRow</B></TD></TR>
+<TR><TD ALIGN="LEFT" BALIGN="LEFT" SIDES="T">+ storage: Storage<BR/>+ client_name, client_phone, cell_number: str<BR/>+ overdue_days: int<BR/>+ amount_due: float</TD></TR>
+</TABLE>>];
+
     // ---------- Розташування (рядки та порядок) ----------
     { rank=same; OperationType; StorageStatus; CellStatus; CellSize; PricingStrategy; }
     { rank=same; Operation; Client; Storage; Cell; Tariff; }
     { rank=same; HistoryService; ClientService; StorageService; ReportService; CellService; TariffService; }
-    { rank=same; OperationRepository; ClientRepository; StorageRepository; CellRepository; TariffRepository; PlacementQuote; IssueQuote; }
+    { rank=same; OperationRepository; ClientRepository; StorageRepository; ReportRepository; CellRepository; TariffRepository; PlacementQuote; IssueQuote; ReportRows; }
     { rank=same; Database; }
-    OperationRepository -> ClientRepository -> StorageRepository -> CellRepository -> TariffRepository -> PlacementQuote -> IssueQuote [style=invis];
+    OperationRepository -> ClientRepository -> StorageRepository -> ReportRepository -> CellRepository -> TariffRepository -> PlacementQuote -> IssueQuote -> ReportRows [style=invis];
     StorageService -> StorageRepository [style=invis];
     OperationType -> StorageStatus -> CellStatus -> CellSize -> PricingStrategy [style=invis];
     OperationType -> Operation [style=invis];
@@ -220,7 +236,9 @@ digraph ClassDiagram {
     StorageService -> ClientRepository [arrowhead=vee, constraint=false];
     StorageService -> CellRepository [arrowhead=vee, constraint=false];
     StorageService -> Database [arrowhead=vee, xlabel="transaction()", constraint=false];
-    ReportService  -> Database [arrowhead=vee, constraint=false];
+    ReportService  -> ReportRepository [arrowhead=vee];
+    ReportService  -> ReportRows [style=dashed, arrowhead=vee, constraint=false, xlabel="«create»"];
+    ReportRepository -> Database [arrowhead=vee];
     ClientRepository -> Database [arrowhead=vee];
     CellRepository -> Database [arrowhead=vee];
     TariffRepository -> Database [arrowhead=vee];

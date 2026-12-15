@@ -88,6 +88,26 @@ class OperationType(Enum):
     OVERDUE = "Прострочення"
 
 
+def plural(number: int, one: str, few: str, many: str) -> str:
+    """
+    Число з узгодженим іменником: plural(1, "доба", "доби", "діб") → «1 доба»,
+    2–4 → «доби», 5–20 → «діб», 21 → «доба», 22 → «доби», 111 → «діб».
+    """
+    n = abs(number)
+    if n % 10 == 1 and n % 100 != 11:
+        word = one
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        word = few
+    else:
+        word = many
+    return f"{number} {word}"
+
+
+def days_text(number: int) -> str:
+    """«1 доба», «3 доби», «7 діб»."""
+    return plural(number, "доба", "доби", "діб")
+
+
 def to_enum(enum_cls, value):
     """Перетворює рядок на значення переліку або кидає DomainError."""
     if isinstance(value, enum_cls):
@@ -354,12 +374,21 @@ class Storage:
         self.returned_at = returned_at
         self.total_price = total
 
-    def cancel(self, now: datetime) -> None:
-        """Активне → Скасоване протягом CANCEL_WINDOW_MINUTES хв (BR-13)."""
-        if self.status is StorageStatus.ACTIVE and not self.can_be_cancelled(now):
+    def check_cancel(self, now: datetime) -> None:
+        """
+        Перевіряє, що розміщення можна скасувати, нічого не змінюючи: перехід
+        у стан «Скасоване» дозволений і не минуло CANCEL_WINDOW_MINUTES хв (BR-13).
+        """
+        check_transition(STORAGE_TRANSITIONS, self.status, StorageStatus.CANCELLED,
+                         f"розміщення №{self.id}")
+        if not self.can_be_cancelled(now):
             raise DomainError(
                 f"Скасування можливе лише протягом {CANCEL_WINDOW_MINUTES} хв після "
                 "оформлення. Оформіть видачу речей з оплатою (меню 7).")
+
+    def cancel(self, now: datetime) -> None:
+        """Активне → Скасоване протягом CANCEL_WINDOW_MINUTES хв (BR-13)."""
+        self.check_cancel(now)
         self.change_status(StorageStatus.CANCELLED)
         self.returned_at = now
         self.total_price = 0.0

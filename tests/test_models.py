@@ -18,6 +18,8 @@ from models import (
     Storage,
     StorageStatus,
     Tariff,
+    days_text,
+    plural,
 )
 from pricing import (
     LongTermPricing,
@@ -255,6 +257,20 @@ class TestStorageStates(unittest.TestCase):
                     with self.assertRaises(DomainError):
                         storage.change_status(target)
 
+    def test_check_cancel_does_not_change_state(self):
+        self.storage.check_cancel(T0 + timedelta(minutes=5))
+
+        self.assertIs(self.storage.status, StorageStatus.ACTIVE)
+
+    def test_check_cancel_rejects_completed_and_late(self):
+        late = make_storage()
+        completed = make_storage(status=StorageStatus.COMPLETED)
+
+        with self.assertRaises(DomainError):
+            late.check_cancel(T0 + timedelta(minutes=16))
+        with self.assertRaises(DomainError):
+            completed.check_cancel(T0 + timedelta(minutes=1))
+
     def test_storage_price_standard_with_overdue(self):
         now = T0 + timedelta(hours=49)
 
@@ -306,6 +322,22 @@ class TestPricingStrategies(unittest.TestCase):
         self.assertIsInstance(get_pricing("long_term"), LongTermPricing)
         with self.assertRaises(ValueError):
             get_pricing("vip")
+
+
+class TestPlural(unittest.TestCase):
+    """Узгодження числівників у повідомленнях (виправлення BUG-04)."""
+
+    def test_days_text(self):
+        cases = {1: "1 доба", 2: "2 доби", 4: "4 доби", 5: "5 діб", 11: "11 діб",
+                 12: "12 діб", 14: "14 діб", 21: "21 доба", 22: "22 доби", 30: "30 діб"}
+        for number, expected in cases.items():
+            with self.subTest(number=number):
+                self.assertEqual(days_text(number), expected)
+
+    def test_plural_other_words(self):
+        self.assertEqual(plural(1, "розміщення", "розміщень", "розміщень"), "1 розміщення")
+        self.assertEqual(plural(3, "видача", "видачі", "видач"), "3 видачі")
+        self.assertEqual(plural(111, "видача", "видачі", "видач"), "111 видач")
 
 
 if __name__ == "__main__":

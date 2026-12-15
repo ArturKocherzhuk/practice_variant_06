@@ -103,7 +103,7 @@ def get_by_phone(self, phone):
 
 Що змінилося на діаграмі:
 - новий рядок класів «repository» (`ClientRepository`, `CellRepository`, `TariffRepository`, `StorageRepository`, `OperationRepository`). Лише вони пов'язані з `Database`;
-- сервіси пов'язані з репозиторіями, а не з `Database`. Виняток — `StorageService` (лише `transaction()`) і поки не реалізований `ReportService`;
+- сервіси пов'язані з репозиторіями, а не з `Database`. Виняток — `StorageService` (лише `transaction()`) і поки не реалізований `ReportService` (реалізований у день 19 через `ReportRepository`, див. [uml-check.md](uml-check.md));
 - атрибути сервісів відповідають коду: `repo`, `operations`, `client_repo`, `cell_repo`;
 - у `StorageService` видалено `calculate_price()`, додано приватні кроки `_close()`, `_save_cell()`, `_log()`, `_reject()`;
 - у `HistoryService` видалено `count_for()`.

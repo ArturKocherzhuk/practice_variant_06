@@ -128,12 +128,12 @@
 | `CellService` | `services.py` | CRUD комірок, список вільних комірок з фільтром за розміром, зміна стану |
 | `TariffService` | `services.py` | Отримання й зміна тарифів |
 | `StorageService` | `services.py` | Розміщення речей, видача, розрахунок вартості, список і фільтрація розміщень, прострочені |
-| `ReportService` | `services.py` | Заповненість, виручка за період, прострочені розміщення |
+| `ReportService` | `services.py` | Звіти (меню 10): заповненість за розмірами (`OccupancyRow`), виручка за період (`RevenueReport`), прострочені розміщення з сумою до сплати (`OverdueRow`); агрегатні SQL-запити — у `ReportRepository` |
 | `validators` (модуль функцій) | `validators.py` | Перевірка й нормалізація введених даних; кидає `ValidationError` (див. [`validation.md`](validation.md)) |
 | `HistoryService` | `services.py` | Запис і перегляд історії операцій (таблиця `operations`) |
 | `PlacementQuote`, `IssueQuote` | `services.py` | Результати попереднього розрахунку під час розміщення і видачі |
 
-Класи предметної області не знають про базу даних. З дня 15 усі SQL-запити й перетворення «рядок ↔ об'єкт» зібрано в репозиторіях (`repositories.py`: `ClientRepository`, `CellRepository`, `TariffRepository`, `StorageRepository`, `OperationRepository`). Сервіси отримують об'єкти від репозиторіїв, викликають методи об'єктів (наприклад, `cell.occupy()`) і передають їх репозиторіям для збереження. Консольне меню (`main.py`) працює лише із сервісами. Див. [`integration-check.md`](integration-check.md).
+Класи предметної області не знають про базу даних. З дня 15 усі SQL-запити й перетворення «рядок ↔ об'єкт» зібрано в репозиторіях (`repositories.py`: `ClientRepository`, `CellRepository`, `TariffRepository`, `StorageRepository`, `OperationRepository`, а з дня 19 — `ReportRepository` для звітів). Сервіси отримують об'єкти від репозиторіїв, викликають методи об'єктів (наприклад, `cell.occupy()`) і передають їх репозиторіям для збереження. Консольне меню (`main.py`) працює лише із сервісами. Див. [`integration-check.md`](integration-check.md).
 
 ## 3. Зв'язки між класами
 

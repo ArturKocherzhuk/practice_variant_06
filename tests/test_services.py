@@ -11,7 +11,7 @@
 """
 
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from database import Database
 from models import CellStatus, DomainError, OperationType, StorageStatus
@@ -20,6 +20,7 @@ from services import (
     ClientService,
     HistoryService,
     NoFreeCellError,
+    ReportService,
     StorageService,
     TariffService,
 )
@@ -287,6 +288,22 @@ class TestCancelAndOverdue(ServiceTestCase):
             self.storages.cancel(storage.id, T0 + timedelta(hours=26))
         self.assertIs(self.storages.get(storage.id).status, StorageStatus.OVERDUE)
 
+    def test_check_cancel_before_confirmation(self):
+        _, storage = self.place_m()
+
+        checked = self.storages.check_cancel(storage.id, T0 + timedelta(minutes=5))
+
+        self.assertEqual(checked.id, storage.id)
+        self.assertIs(self.storages.get(storage.id).status, StorageStatus.ACTIVE)
+        self.assertFalse(self.cells.get_by_number("B-01").is_free())
+
+    def test_check_cancel_rejects_completed(self):
+        _, storage = self.place_m()
+        self.storages.issue(storage.id, storage.access_code, T0 + timedelta(minutes=5))
+
+        with self.assertRaises(DomainError):
+            self.storages.check_cancel(storage.id, T0 + timedelta(minutes=6))
+
     def test_history_of_full_cycle(self):
         _, storage = self.place_m(days=1)
         self.storages.refresh_overdue(T0 + timedelta(hours=26))
@@ -296,6 +313,71 @@ class TestCancelAndOverdue(ServiceTestCase):
 
         self.assertEqual(operations, [OperationType.PLACE, OperationType.OVERDUE,
                                       OperationType.ISSUE])
+
+
+class TestReports(ServiceTestCase):
+    """Звіти (FR-12, US-08): заповненість, виручка, прострочені розміщення."""
+
+    def setUp(self):
+        super().setUp()
+        self.reports = ReportService(self.db)
+        self.anna = self.clients.add("Петренко Олена", "+380671234567", "")
+        self.ivan = self.clients.add("Коваль Іван", "+380501112233", "")
+        for number, size in (("A-01", "S"), ("A-02", "S"), ("B-01", "M"), ("C-01", "L")):
+            self.cells.add(number, size, "")
+        self.cells.change_status("A-02", "Несправна")
+
+    def test_occupancy_by_size(self):
+        self.storages.place(self.anna.id, "S", 1, "", now=T0)
+
+        rows = {row.size: row for row in self.reports.occupancy()}
+
+        self.assertEqual((rows["S"].free, rows["S"].occupied, rows["S"].broken), (0, 1, 1))
+        self.assertEqual((rows["M"].free, rows["M"].occupied), (1, 0))
+        self.assertEqual(rows["S"].occupied_percent, 100.0)
+        self.assertEqual(rows["M"].occupied_percent, 0.0)
+
+    def test_revenue_counts_only_completed_in_period(self):
+        first = self.storages.place(self.anna.id, "M", 2, "", now=T0)
+        second = self.storages.place(self.ivan.id, "L", 1, "", now=T0)
+        cancelled = self.storages.place(self.anna.id, "S", 1, "", now=T0)
+        self.storages.cancel(cancelled.id, T0 + timedelta(minutes=1))
+        self.storages.issue(first.id, first.access_code, T0 + timedelta(hours=5))   # 01.12
+        self.storages.issue(second.id, second.access_code, T0 + timedelta(days=2))  # 03.12
+
+        december_1 = self.reports.revenue(date(2026, 12, 1), date(2026, 12, 1))
+        both_days = self.reports.revenue(date(2026, 12, 1), date(2026, 12, 3))
+
+        self.assertEqual((december_1.count, december_1.total), (1, 60.0))
+        self.assertEqual(both_days.by_size, {"M": (1, 60.0), "L": (1, 225.0)})
+        self.assertEqual(both_days.total, 285.0)
+
+    def test_revenue_empty_period(self):
+        report = self.reports.revenue(date(2026, 11, 1), date(2026, 11, 30))
+
+        self.assertEqual((report.count, report.total), (0, 0.0))
+
+    def test_revenue_wrong_period_rejected(self):
+        with self.assertRaises(DomainError):
+            self.reports.revenue(date(2026, 12, 10), date(2026, 12, 1))
+
+    def test_overdue_sorted_by_largest(self):
+        short = self.storages.place(self.anna.id, "S", 2, "", now=T0)
+        long = self.storages.place(self.ivan.id, "M", 1, "", now=T0)
+        self.storages.place(self.anna.id, "L", 10, "", now=T0)        # ще не прострочене
+
+        rows = self.reports.overdue(T0 + timedelta(days=3, hours=1))
+
+        self.assertEqual([r.storage.id for r in rows], [long.id, short.id])
+        self.assertEqual([r.overdue_days for r in rows], [3, 2])
+        self.assertEqual(rows[0].amount_due, 330.0)      # 60 + 3 × 90
+        self.assertEqual(rows[0].client_name, "Коваль Іван")
+
+    def test_completed_not_in_overdue_report(self):
+        storage = self.storages.place(self.anna.id, "S", 1, "", now=T0)
+        self.storages.issue(storage.id, storage.access_code, T0 + timedelta(days=3))
+
+        self.assertEqual(self.reports.overdue(T0 + timedelta(days=5)), [])
 
 
 if __name__ == "__main__":

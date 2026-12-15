@@ -40,18 +40,12 @@ from repositories import (  # noqa: F401  (CLIENT_SORT і под. викорис
     CellRepository,
     ClientRepository,
     OperationRepository,
+    ReportRepository,
     StorageRepository,
     TariffRepository,
 )
 
 SIZE_ORDER = ("S", "M", "L")
-
-
-class NotImplementedYet(NotImplementedError):
-    """Функція передбачена, але ще не реалізована."""
-
-    def __init__(self) -> None:
-        super().__init__("Функція буде реалізована пізніше.")
 
 
 def now_seconds() -> datetime:
@@ -439,14 +433,24 @@ class StorageService:
 
     # ---------- скасування (BR-13) ----------
 
+    def check_cancel(self, storage_id: int, now: datetime | None = None) -> Storage:
+        """
+        Перевіряє, що розміщення можна скасувати, нічого не змінюючи (крім
+        автоматичного прострочення). Викликається до запиту підтвердження.
+        """
+        now = now or now_seconds()
+        self.refresh_overdue(now)
+        storage = self.get(storage_id)
+        storage.check_cancel(now)
+        return storage
+
     def cancel(self, storage_id: int, now: datetime | None = None) -> None:
         """
         Активне → Скасоване протягом CANCEL_WINDOW_MINUTES хв після оформлення.
         Квитанція не видаляється: вона зберігається зі станом «Скасоване».
         """
         now = now or now_seconds()
-        self.refresh_overdue(now)
-        storage = self.get(storage_id)
+        storage = self.check_cancel(storage_id, now)
         storage.cancel(now)                      # перевірка переходу і правила 15 хв
         cell_number = self.cells.get(storage.cell_id).number
         self._close(storage, (StorageStatus.ACTIVE,), 0,
@@ -561,17 +565,86 @@ class StorageService:
 # Звіти
 # --------------------------------------------------------------------------
 
+@dataclass
+class OccupancyRow:
+    """Рядок звіту про заповненість: комірки одного розміру за станами."""
+
+    size: str
+    free: int = 0
+    occupied: int = 0
+    broken: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.free + self.occupied + self.broken
+
+    @property
+    def occupied_percent(self) -> float:
+        """Частка зайнятих серед справних комірок, %."""
+        working = self.free + self.occupied
+        return round(self.occupied * 100 / working, 1) if working else 0.0
+
+
+@dataclass
+class RevenueReport:
+    """Виручка за період: завершені розміщення з датою повернення в періоді."""
+
+    date_from: date
+    date_to: date
+    by_size: dict[str, tuple[int, float]]     # розмір -> (кількість, сума)
+
+    @property
+    def count(self) -> int:
+        return sum(n for n, _ in self.by_size.values())
+
+    @property
+    def total(self) -> float:
+        return round(sum(amount for _, amount in self.by_size.values()), 2)
+
+
+@dataclass
+class OverdueRow:
+    """Рядок звіту про прострочені розміщення."""
+
+    storage: Storage
+    client_name: str
+    client_phone: str
+    cell_number: str
+    overdue_days: int
+    amount_due: float                         # сума до сплати, якщо видати зараз
+
+
 class ReportService:
-    """Звіти: заповненість, виручка, прострочені розміщення."""
+    """Звіти (FR-12, US-08): заповненість, виручка за період, прострочені розміщення."""
 
     def __init__(self, db: Database) -> None:
-        self.db = db
+        self.repo = ReportRepository(db)
 
-    def occupancy(self) -> dict:
-        raise NotImplementedYet()
+    def occupancy(self) -> list[OccupancyRow]:
+        """Кількість вільних, зайнятих і несправних комірок для кожного розміру."""
+        rows = {size: OccupancyRow(size) for size in SIZE_ORDER}
+        fields = {CellStatus.FREE.value: "free", CellStatus.OCCUPIED.value: "occupied",
+                  CellStatus.BROKEN.value: "broken"}
+        for row in self.repo.cell_counts():
+            setattr(rows[row["size"]], fields[row["status"]], row["n"])
+        return list(rows.values())
 
-    def revenue(self, date_from: date, date_to: date) -> float:
-        raise NotImplementedYet()
+    def revenue(self, date_from: date, date_to: date) -> RevenueReport:
+        """Сума завершених розміщень, повернутих у період [date_from; date_to] включно."""
+        if date_from > date_to:
+            raise v.ValidationError("Дата «з» не може бути пізнішою за дату «по».")
+        by_size = {row["size"]: (row["n"], round(row["total"], 2))
+                   for row in self.repo.revenue_by_size(date_from, date_to)}
+        return RevenueReport(date_from, date_to, by_size)
 
-    def overdue(self, now: datetime) -> list[Storage]:
-        raise NotImplementedYet()
+    def overdue(self, now: datetime | None = None) -> list[OverdueRow]:
+        """
+        Відкриті розміщення, у яких минув оплачений термін, від найбільшого
+        прострочення; сума до сплати рахується стратегією тарифікації.
+        """
+        now = now or now_seconds()
+        rows = [OverdueRow(storage, name, phone, cell, storage.overdue_days(now),
+                           storage.price_breakdown(now).total)
+                for storage, name, phone, cell in self.repo.open_storages()
+                if storage.overdue_days(now) > 0]
+        return sorted(rows, key=lambda r: (-r.overdue_days, r.storage.id))
